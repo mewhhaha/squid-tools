@@ -1,16 +1,18 @@
 SQUID ?= squid
 CC = clang
-CFLAGS ?= -O3
+CFLAGS ?= -O3 -march=native
+GUEST_FLAGS = $(CFLAGS) -ffp-contract=off -DWT_LINEAR_MEMORY_NO_THP=1
+ZSH_SRC ?= build/zsh-zsh-5.9.2/Src
 TOOLS = cat wc head tail nl cut
 BINS = $(addprefix build/,$(TOOLS))
 
 .PHONY: all clean test bench
 all: $(BINS) build/rg
 
-build/rg: src/search.sq src/scanner.rs src/rg.rs Cargo.toml Cargo.lock build.rs Makefile
+build/rg target/release/libsquid_rg.a &: src/main.rs src/search.sq src/scanner.rs src/rg.rs Cargo.toml Cargo.lock build.rs
 	mkdir -p build
 	SQUID=$(SQUID) CC=$(CC) cargo build --locked --release
-	cp target/release/rg $@
+	cp target/release/rg build/rg
 
 build/tools.wasm: src/tools.sq
 	mkdir -p build
@@ -19,7 +21,7 @@ build/tools.wasm: src/tools.sq
 build/squid-tools: build/tools.wasm src/host.c Makefile
 	rm -rf build/aot
 	$(SQUID) aot $< --backend c --cdylib -o build/aot
-	$(CC) $(CFLAGS) -ffp-contract=off -DWT_LINEAR_MEMORY_NO_THP=1 -Ibuild/aot src/host.c build/aot/*.c -lm -o $@
+	$(CC) $(GUEST_FLAGS) -Ibuild/aot src/host.c build/aot/*.c -lm -o $@
 
 $(BINS): build/squid-tools
 	ln -sf squid-tools $@
@@ -34,7 +36,43 @@ test: all
 
 bench: all
 	python3 benchmarks/run.py
-	python3 benchmarks/report.py build/results.json
+	python3 -B benchmarks/report.py build/results.json
 
 clean:
 	rm -rf build target
+
+# Optional in-process commands. Use generated headers for the exact shell
+# version. Make the two sets of generated Wtime symbols private.
+.PHONY: modules test-modules bench-modules
+modules: all build/modules/sqcore.so build/modules/sqsearch.so
+
+build/zsh.tar.gz:
+	mkdir -p build
+	curl -fsSL https://codeload.github.com/zsh-users/zsh/tar.gz/refs/tags/zsh-5.9.2 -o $@.tmp
+	echo "e10993e2cc3d43b770c6ceeb56919c18f428697b5f4c6833ede8977df10ac8ae  $@.tmp" | sha256sum -c
+	mv $@.tmp $@
+
+build/zsh-zsh-5.9.2/Src/zsh.mdh: build/zsh.tar.gz
+	tar -xzf $< -C build
+	cd build/zsh-zsh-5.9.2 && ./Util/preconfig && ./configure --enable-multibyte --enable-dynamic
+	$(MAKE) -C build/zsh-zsh-5.9.2/Src headers
+
+MODULE_FLAGS = -fPIC -shared -Wl,-Bsymbolic,--exclude-libs,ALL -I$(ZSH_SRC)
+build/modules/sqcore.so: src/zsh.c build/squid-tools $(ZSH_SRC)/zsh.mdh Makefile
+	mkdir -p build/modules
+	$(CC) $(MODULE_FLAGS) $(GUEST_FLAGS) -DSQUID_MODULE src/zsh.c src/host.c build/aot/*.c -lm -o $@.tmp
+	mv $@.tmp $@
+
+build/modules/sqsearch.so: src/zsh.c target/release/libsquid_rg.a $(ZSH_SRC)/zsh.mdh Makefile
+	mkdir -p build/modules
+	$(CC) $(MODULE_FLAGS) $(CFLAGS) -DSQUID_SEARCH src/zsh.c target/release/libsquid_rg.a -lm -ldl -lpthread -o $@.tmp
+	mv $@.tmp $@
+
+test-modules: modules
+	zsh -f tests/modules.zsh
+	SQUID_BUILTINS=1 python3 tests/compare.py
+	SQUID_BUILTINS=1 python3 tests/search.py
+
+bench-modules: modules
+	python3 -B benchmarks/speed.py $(BENCH_ARGS)
+	python3 -B benchmarks/speed_report.py build/speed.json > build/SPEED.md

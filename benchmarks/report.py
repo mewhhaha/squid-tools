@@ -1,14 +1,13 @@
 """Generate Markdown from raw alternating pairs and censored counts."""
-import collections
 import json
 from pathlib import Path
 import random
 import statistics as stats
 import sys
 
-HERE = Path(__file__).resolve().parent
+from workload import model, usage
+
 run = json.loads(Path(sys.argv[1]).read_text())
-usage = json.loads((HERE / "usage.json").read_text())
 meta = run["meta"]
 sizes = ["small", "medium", "large"]
 tools = ["rg", "head", "tail", "cat", "wc", "nl", "cut"]
@@ -21,30 +20,6 @@ deltas = {k: [a - b for a, b in v] for k, v in pairs.items()}
 typical = {k: stats.median(v) for k, v in deltas.items()}
 # Delegation launches exactly the same program. Never credit a noisy speedup.
 typical["rg.fallback"] = min(0, typical["rg.fallback"])
-
-
-def weights(agent, tool):
-    row = usage[agent][tool]
-    n = sum(row["sample"].values())
-    return {shape: row["calls"] * count / n for shape, count in row["sample"].items()}
-
-
-def model(tool, size, agents):
-    """Call weights, spread evenly across three queries in each search class."""
-    result = collections.Counter()
-    for agent in agents:
-        for shape, n in weights(agent, tool).items():
-            if tool == "rg":
-                if shape == "other":
-                    result["rg.fallback"] += n
-                else:
-                    for i in range(3):
-                        result[f"rg.{size}.{shape}.{i}"] += n / 3
-            elif shape == "pipe":
-                result[f"{tool}.small.pipe"] += n
-            elif shape == "file":
-                result[f"{tool}.{size}.file"] += n
-    return result
 
 
 def estimate(m, values=typical):

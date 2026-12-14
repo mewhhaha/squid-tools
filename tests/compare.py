@@ -12,6 +12,12 @@ ENV.pop("POSIXLY_CORRECT", None)
 cases = 0
 
 
+def candidate(tool, *args):
+    if os.environ.get("SQUID_BUILTINS"):
+        return ["zsh", "-f", "-c", 'source "$0" && "$@"', ROOT / "builtins.zsh", "sq-" + tool, *args]
+    return [BIN / tool, *args]
+
+
 def run(argv, data):
     return subprocess.run(argv, input=data, capture_output=True, env=ENV,
                           check=True, timeout=5).stdout
@@ -20,7 +26,7 @@ def run(argv, data):
 def compare(args, data):
     global cases
     expected = run(args, data)
-    actual = run([BIN / args[0], *args[1:]], data)
+    actual = run(candidate(*args), data)
     if expected != actual:
         pos = next((i for i, (x, y) in enumerate(zip(expected, actual))
                     if x != y), min(len(expected), len(actual)))
@@ -51,16 +57,24 @@ with tempfile.TemporaryDirectory() as tmp:
         for command in commands:
             compare(command.split(), data)
             compare([*command.split(), str(path)], b"")
+    # Check the transition out of the packed six-digit field, and
+    # prefix cuts around SIMD, line, and block boundaries.
+    compare(["nl", "-ba"], b"\n" * 1000001 + b"last")
+    varied = b"".join(b"x" * rng.randrange(160) + b"\n" for _ in range(1500)) + b"last"
+    for width in (31, 32, 33, 63, 64, 80, 32768):
+        compare(["cut", "-b", f"1-{width}"], varied)
     compare(["cat", str(path), "-", str(path)], b"stdin")
     with path.open("ab") as dest:
-        p = subprocess.run([BIN / "cat", path], stdout=dest, stderr=subprocess.PIPE, timeout=3)
+        p = subprocess.run(candidate("cat", path), stdout=dest, stderr=subprocess.PIPE, timeout=3)
         assert p.returncode == 1 and p.stderr
     for args in ("cut", "cut -b0", "cut -b2-1", "head -n -3", "wc -z", "tail -n x"):
-        p = subprocess.run([BIN / "squid-tools", *args.split()], input=b"x",
+        p = subprocess.run(candidate(*args.split()), input=b"x",
                            capture_output=True, timeout=3)
         assert p.returncode == 2 and p.stderr, args
+    if not os.environ.get("SQUID_BUILTINS"):
+        assert run([BIN / "squid-tools", "wc", "-l"], b"x\ny") == b"1\n"
     # head must finish even while the writer keeps the pipe open.
-    with subprocess.Popen([BIN / "head", "-n1"], stdin=subprocess.PIPE,
+    with subprocess.Popen(candidate("head", "-n1"), stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as p:
         p.stdin.write(b"only\n")
         p.stdin.flush()

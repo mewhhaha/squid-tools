@@ -4,13 +4,13 @@ import os
 from pathlib import Path
 import tempfile
 
-from run import ROOT, measure
+from run import ROOT, HERE, measure
 
 load = os.getloadavg()
 pairs = []
 with tempfile.TemporaryDirectory(dir="build") as directory:
     path = Path(directory) / "small.sq"
-    path.write_bytes((ROOT / "src/tools.sq").read_bytes())
+    path.write_bytes((HERE / "fixtures/source.sq").read_bytes())
     for i in range(10):
         row = measure(f"fallback.{i}", "rg", ["-F", "left", path], 200, "guard")
         pairs.extend(row["pairs_us"])

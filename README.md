@@ -20,6 +20,24 @@ printf 'crank\n\nknotted tube\ntwo-tooth saw\n' | build/tail -n 2 | build/nl
 
 The six core utilities share one executable. You can also run `build/squid-tools wc -l README.md`. Search has its own binary, `build/rg`. Nothing gets installed into your system path.
 
+## Run inside zsh
+
+For repeated commands, build the optional native modules and load them once in a **zsh 5.9.2** session. The seven prefixed commands leave your system tools alone.
+
+```zsh
+make modules
+source ./builtins.zsh
+sq-head -n 40 src/tools.sq
+sq-tail -n 10 src/tools.sq
+sq-wc -l src/tools.sq
+sq-cat src/main.rs
+sq-nl -ba src/main.rs
+sq-cut -c 1-80 src/main.rs
+sq-rg -n 'header|open_line' src/tools.sq
+```
+
+This Linux build needs GNU Make 4.3+, curl, sha256sum, autoconf, awk and the zsh build prerequisites. It downloads the pinned zsh source archive, verifies its checksum and generates headers locally. To use matching headers you already generated, pass `ZSH_SRC=/path/to/zsh/Src` to Make. The modules use the native zsh ABI and run inside your shell. Start a new shell after rebuilding them. Run `make test-modules` to compare them against the originals and exercise repeated calls and error recovery in one shell.
+
 ## Search
 
 ```sh
@@ -52,28 +70,22 @@ Omit the filename or use `-` for standard input. Only `cat` takes multiple files
 
 ## How it works
 
-[Squid](src/tools.sq) handles line boundaries, counting, numbering and byte selection. A [C host](src/host.c) parses arguments, opens files and passes 32 KiB blocks through Squid ABI 8. Four 64-bit values carry state between calls, so words and lines can span blocks. `tail` scans regular files backwards and spools pipes to a temporary file before scanning.
+[Squid](src/tools.sq) handles line boundaries, counting, numbering and byte selection. A [C host](src/host.c) parses arguments, opens files and passes 32 KiB blocks through Squid ABI 8. Four 64-bit values carry state between calls, so words and lines can span blocks. `tail` scans regular files backwards and spools pipes to a temporary file only when the first block fills. Linux can move unchanged file data directly through `sendfile`. Squid uses SIMD to find line boundaries, copies contiguous ranges for `cut` and packs six-column line numbers for `nl`.
+
+The [zsh modules](src/zsh.c) call the same hosts as the executables. They avoid starting a process for each invocation. The core module reuses a Squid instance. Search retains the last compiled query with its matching flags. Each invocation reads current input, opens files again and starts a fresh directory walk when needed. No file contents or command results are cached.
 
 Run `make test` with Python 3, zsh, rustfmt, GNU coreutils and stock ripgrep on your path. The [search comparisons](tests/search.py) cover files, pipes, long lines, ignore rules, exit codes and multiple paths. The [comparison suite](tests/compare.py) checks stdout byte for byte using both pipes and files, including binary input, long lines and missing final newlines. It also checks usage errors, reading from the output file and early exit from an open pipe.
 
 ## Benchmarks and optional zsh routing
 
-[Results and estimated savings](benchmarks/RESULTS.md) · [Reproduction and assumptions](benchmarks/README.md)
-
-The optional `rg` function is the only shortcut I'd use for speed on this machine. Of 427,497 recorded ripgrep calls, an estimated 152,663 fit the single-file shortcut. Applying measured differences to that mix gives **77 seconds saved** with 60 kB files, or **130 seconds saved** with queries from three real Squid files. Replacing compatible calls to all seven commands would **add about 130 seconds** in the 60 kB scenario.
-
-![Estimated seconds saved across 4,478 sessions for 60 kB files. Search saves 77 seconds. Head and tail add 94 and 80 seconds respectively.](benchmarks/aliases.svg)
-
-These are estimates of cumulative command time on a busy machine. Actual file sizes, shell settings and overlapping commands will change how much anyone waits.
-
-Run `make bench` to measure the tools on this machine. It uses the checked-in usage counts and does not read your local command history.
+Run `make bench-modules` to compare stock commands, fresh executables and builtins. The report goes to `build/SPEED.md`. Run `make bench` for the standalone comparison. Both use aggregate counts from 4,478 sessions and leave your local command history alone.
 
 To try the single-file search shortcut in the current zsh session, keep stock ripgrep on your path and run the following from this checkout.
 
 ```zsh
 source ./aliases.zsh
-rg -n 'header|open_line' src/tools.sq | head
+rg -n 'header|open_line' src/tools.sq > build/hits.txt
 unfunction rg
 ```
 
-The function selects Squid Tools for `rg [-n] PATTERN FILE` with redirected output, a recognized source or text extension, and no ripgrep configuration. It assumes plain text. Other calls go to `command rg`. This leaves interactive terminal output, directory searches and unsupported options with stock ripgrep. Avoid putting the whole build directory first on your path.
+The function selects Squid Tools for `rg [-n] PATTERN FILE` with redirected output, a recognized source or text extension, and no ripgrep configuration. With the modules loaded it calls `sq-rg`. Otherwise it starts `build/rg`. It assumes plain text. Other calls go to `command rg`. This leaves interactive terminal output, directory searches and unsupported options with stock ripgrep. Avoid putting the whole build directory first on your path.

@@ -3,11 +3,14 @@ mod scanner;
 use ignore::{WalkBuilder, overrides::OverrideBuilder};
 use memchr::{memchr, memchr_iter, memrchr};
 use regex::bytes::{Regex, RegexBuilder};
+use std::cell::RefCell;
+use std::ffi::{CStr, OsString, c_char};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 const HELP: &str = "Usage: rg [OPTIONS] PATTERN [PATH ...]
        rg --files [OPTIONS] [PATH ...]
@@ -48,8 +51,7 @@ fn invalid(s: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_string())
 }
 
-fn options() -> io::Result<Options> {
-    let mut args = std::env::args_os().skip(1);
+fn options(mut args: impl Iterator<Item = OsString>) -> io::Result<Option<Options>> {
     let mut opts = Options::default();
     let mut positional = false;
     while let Some(arg) = args.next() {
@@ -73,8 +75,8 @@ fn options() -> io::Result<Options> {
                 continue;
             }
             "--help" => {
-                println!("{HELP}");
-                std::process::exit(0);
+                writeln!(io::stdout(), "{HELP}")?;
+                return Ok(None);
             }
             "--files" => {
                 opts.files = true;
@@ -155,7 +157,7 @@ fn options() -> io::Result<Options> {
     if !opts.files && opts.pattern.is_none() {
         return Err(invalid("missing pattern (try --help)"));
     }
-    Ok(opts)
+    Ok(Some(opts))
 }
 
 enum Matcher {
@@ -373,15 +375,46 @@ impl Search<'_> {
         if self.opt.files {
             self.run(path, io::empty())
         } else if path == Path::new("-") {
-            self.run(path, io::stdin().lock())
+            self.run(
+                path,
+                BufReader::new(File::from(io::stdin().as_fd().try_clone_to_owned()?)),
+            )
         } else {
             self.run(path, BufReader::with_capacity(32768, File::open(path)?))
         }
     }
 }
 
-fn run() -> io::Result<u8> {
-    let o = options()?;
+// Reuse only the last compiled query. Every call opens and reads the
+// current files, rebuilds the walk and starts with new counters.
+struct Query {
+    pattern: Option<String>,
+    fixed: bool,
+    insensitive: bool,
+    matcher: Matcher,
+}
+thread_local! {
+    static LAST: RefCell<Option<Query>> = const { RefCell::new(None) };
+}
+
+fn take_matcher(o: &Options) -> io::Result<Matcher> {
+    if o.files {
+        return Ok(Matcher::Files);
+    }
+    if let Some(q) = LAST.take()
+        && q.pattern == o.pattern
+        && q.fixed == o.fixed
+        && q.insensitive == o.insensitive
+    {
+        return Ok(q.matcher);
+    }
+    Matcher::new(o)
+}
+
+fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
+    let Some(o) = options(args)? else {
+        return Ok(0);
+    };
     if o.limit == Some(0) {
         return Ok(1);
     }
@@ -395,7 +428,7 @@ fn run() -> io::Result<u8> {
     let single = paths.len() == 1 && (paths[0] == Path::new("-") || paths[0].is_file());
     let mut search = Search {
         opt: &o,
-        matcher: Matcher::new(&o)?,
+        matcher: take_matcher(&o)?,
         out: io::BufWriter::new(io::stdout().lock()),
         hits: vec![],
         prefix: o.filenames.unwrap_or(!single),
@@ -459,6 +492,14 @@ fn run() -> io::Result<u8> {
         }
     }
     search.out.flush()?;
+    if !failed && !o.files {
+        LAST.set(Some(Query {
+            pattern: o.pattern.clone(),
+            fixed: o.fixed,
+            insensitive: o.insensitive,
+            matcher: search.matcher,
+        }));
+    }
     Ok(if failed {
         2
     } else if found {
@@ -468,13 +509,30 @@ fn run() -> io::Result<u8> {
     })
 }
 
-fn main() -> ExitCode {
-    match run() {
-        Ok(code) => ExitCode::from(code),
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+pub fn execute(args: impl Iterator<Item = OsString>) -> u8 {
+    match run(args) {
+        Ok(code) => code,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(e) => {
-            eprintln!("rg: {e}");
-            ExitCode::from(2)
+            let _ = writeln!(io::stderr(), "rg: {e}");
+            2
         }
     }
+}
+
+/// Entry point for the optional zsh module.
+///
+/// # Safety
+/// The caller supplies argc live pointers to NUL-terminated strings for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn squid_search(argc: i32, argv: *const *const c_char) -> i32 {
+    std::panic::catch_unwind(|| {
+        let args = unsafe { std::slice::from_raw_parts(argv, argc as usize) };
+        execute(
+            args.iter()
+                .skip(1)
+                .map(|p| OsString::from_vec(unsafe { CStr::from_ptr(*p) }.to_bytes().to_vec())),
+        ) as i32
+    })
+    .unwrap_or(2)
 }

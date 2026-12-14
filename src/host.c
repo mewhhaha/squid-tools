@@ -4,9 +4,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sendfile.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -27,22 +29,28 @@ static Guest *guest;
 static uint64_t state[4];
 static uint8_t buf[BLOCK];
 
-static void fail(const char *what) {
-    perror(what);
-    exit(1);
+// Single-threaded entry. A failed syscall or trap must unwind only this
+// invocation, including its open file and any temporary tail backing.
+static jmp_buf abort_command;
+static int opened;
+static FILE *spool;
+
+static _Noreturn void fail(const char *what) {
+    dprintf(STDERR_FILENO, "%s: %s\n", what, strerror(errno));
+    longjmp(abort_command, 1);
 }
 
-static void usage(int status) {
-    fputs("Usage: squid-tools COMMAND [OPTIONS] [FILE]\n"
-          "  cat  [FILE ...]     concatenate files\n"
-          "  wc   [-lwc]         count lines, words, bytes\n"
-          "  head [-n COUNT]     first lines (default 10)\n"
-          "  tail [-n COUNT]     last lines (default 10)\n"
-          "  nl   [-ba]          number nonempty lines, or all lines\n"
-          "  cut  -b/-c N[-M]    select a byte or inclusive range per line\n"
-          "With no file or with -, read standard input.\n",
-          status ? stderr : stdout);
-    exit(status);
+static _Noreturn void usage(int status) {
+    dprintf(status ? STDERR_FILENO : STDOUT_FILENO,
+            "Usage: squid-tools COMMAND [OPTIONS] [FILE]\n"
+            "  cat  [FILE ...]     concatenate files\n"
+            "  wc   [-lwc]         count lines, words, bytes\n"
+            "  head [-n COUNT]     first lines (default 10)\n"
+            "  tail [-n COUNT]     last lines (default 10)\n"
+            "  nl   [-ba]          number nonempty lines, or all lines\n"
+            "  cut  -b/-c N[-M]    select a byte or inclusive range per line\n"
+            "With no file or with -, read standard input.\n");
+    longjmp(abort_command, status ? status : 3);
 }
 
 static size_t read_block(int fd, uint8_t *dest, size_t len) {
@@ -71,8 +79,8 @@ static uint64_t call(const char *name, uint64_t arg) {
     uint8_t trap = 0;
     uint64_t result;
     if (wtime_aot_call_export(guest, (const uint8_t *)name, strlen(name), arg, &result, &trap)) {
-        fprintf(stderr, "%s failed (trap %u)\n", name, trap);
-        exit(1);
+        dprintf(STDERR_FILENO, "%s failed (trap %u)\n", name, trap);
+        longjmp(abort_command, 1);
     }
     return result;
 }
@@ -82,8 +90,8 @@ static uint8_t *memory(uint64_t offset, size_t length) {
     size_t size;
     wtime_aot_mem_data(guest, &base, &size);
     if (!base || offset > size || length > size - offset) {
-        fputs("Invalid Squid memory range\n", stderr);
-        exit(1);
+        dprintf(STDERR_FILENO, "Invalid Squid memory range\n");
+        longjmp(abort_command, 1);
     }
     return base + offset;
 }
@@ -100,8 +108,8 @@ static void process(const char *name, size_t n) {
     ptr = call(name, ptr);
     memcpy(&len, memory(ptr, 4), 4);
     if (len < sizeof state) {
-        fputs("Missing Squid stream state\n", stderr);
-        exit(1);
+        dprintf(STDERR_FILENO, "Missing Squid stream state\n");
+        longjmp(abort_command, 1);
     }
     uint8_t *out = memory(ptr + 4, len);
     memcpy(state, out, sizeof state);
@@ -111,9 +119,21 @@ static void process(const char *name, size_t n) {
 }
 
 static void stream(int fd, const char *name) {
+    // Let Linux move unchanged bytes directly when the fd pair allows
+    // it. Unsupported pairs retain the ordinary Squid stream path.
+    if (!strcmp(name, "cat")) {
+        for (;;) {
+            ssize_t n = sendfile(STDOUT_FILENO, fd, NULL, 1 << 26);
+            if (n == 0)
+                return;
+            if (n < 0 && errno != EINTR)
+                break;
+        }
+    }
     for (;;) {
         size_t n = read_block(fd, buf, BLOCK);
-        process(name, n);
+        if (n || !strcmp(name, "nl") || !strcmp(name, "cut"))
+            process(name, n);
         if (!n || (!strcmp(name, "head") && !state[0]))
             break;
     }
@@ -122,12 +142,29 @@ static void stream(int fd, const char *name) {
 // Read only the suffix needed for a regular file. A pipe needs seekable
 // backing, so spool it to an anonymous temporary file with bounded RAM.
 static void tail(int fd) {
-    FILE *spool = NULL;
     off_t begin = lseek(fd, 0, SEEK_CUR);
     if (begin < 0) {
+        // Most pipelines fit in one block. Delay opening a temporary file
+        // until there is definitely more input.
+        size_t used = 0;
+        while (used < BLOCK) {
+            size_t n = read_block(fd, buf + used, BLOCK - used);
+            if (!n) {
+                if (used) {
+                    state[1] = 1;
+                    process("tail", used);
+                    if (state[2] > used)
+                        longjmp(abort_command, 1);
+                    write_all(STDOUT_FILENO, buf + state[2], used - state[2]);
+                }
+                return;
+            }
+            used += n;
+        }
         spool = tmpfile();
         if (!spool)
             fail("tmpfile");
+        write_all(fileno(spool), buf, used);
         size_t n;
         while ((n = read_block(fd, buf, BLOCK)))
             write_all(fileno(spool), buf, n);
@@ -146,8 +183,8 @@ static void tail(int fd) {
         for (size_t done = 0; done < n;) {
             size_t got = read_block(fd, buf + done, n - done);
             if (!got) {
-                fputs("Input shortened during tail\n", stderr);
-                exit(1);
+                dprintf(STDERR_FILENO, "Input shortened during tail\n");
+                longjmp(abort_command, 1);
             }
             done += got;
         }
@@ -156,8 +193,6 @@ static void tail(int fd) {
     if (lseek(fd, pos + state[2], SEEK_SET) < 0)
         fail("seek");
     stream(fd, "cat");
-    if (spool)
-        fclose(spool);
 }
 
 static uint64_t decimal(const char *s, char **end) {
@@ -170,7 +205,7 @@ static uint64_t decimal(const char *s, char **end) {
     return n;
 }
 
-int main(int argc, char **argv) {
+static int run(int argc, char **argv) {
     const char *name = basename(argv[0]);
     if (!strcmp(name, "squid-tools")) {
         if (argc < 2)
@@ -188,53 +223,72 @@ int main(int argc, char **argv) {
     if (lines)
         state[0] = 10;
     // Historical coreutils spelling, e.g. head -40.
+    int index = 1;
     if (lines && argc > 1 && argv[1][0] == '-' && argv[1][1] >= '0' && argv[1][1] <= '9') {
         char *end;
         state[0] = decimal(argv[1] + 1, &end);
         if (*end)
             usage(2);
-        optind = 2;
+        index++;
     }
+    // Local option parsing keeps the shell's getopt state untouched.
     unsigned flags = 0;
-    int opt;
-    while ((opt = getopt(argc, argv, is_cut ? "+b:c:" : "+lwcn:b:")) != -1) {
+    while (index < argc && argv[index][0] == '-' && argv[index][1]) {
+        const char *arg = argv[index++] + 1;
+        if (!strcmp(arg, "-"))
+            break;
+        if (is_wc) {
+            for (; *arg; ++arg) {
+                if (*arg != 'l' && *arg != 'w' && *arg != 'c')
+                    usage(2);
+                flags |= *arg == 'l' ? 1 : *arg == 'w' ? 2 : 4;
+            }
+            continue;
+        }
+        char opt = *arg++;
+        if (!*arg) {
+            if (index >= argc)
+                usage(2);
+            arg = argv[index++];
+        }
         char *end;
-        if (is_wc && (opt == 'l' || opt == 'w' || opt == 'c')) {
-            flags |= opt == 'l' ? 1 : opt == 'w' ? 2 : 4;
-        } else if (lines && opt == 'n') {
-            state[0] = decimal(optarg, &end);
+        if (lines && opt == 'n') {
+            state[0] = decimal(arg, &end);
             if (*end)
                 usage(2);
         } else if (is_cut && (opt == 'b' || opt == 'c')) {
-            state[0] = state[1] = decimal(optarg, &end);
+            state[0] = state[1] = decimal(arg, &end);
             if (*end == '-') {
                 end++;
                 state[1] = *end ? decimal(end, &end) : UINT64_MAX;
             }
             if (*end || !state[0] || state[0] > state[1])
                 usage(2);
-        } else if (is_nl && opt == 'b' && !strcmp(optarg, "a")) {
+        } else if (is_nl && opt == 'b' && !strcmp(arg, "a")) {
             state[1] = 1;
         } else
             usage(2);
     }
-    if ((!is_cat && argc - optind > 1) || (is_cut && !state[0]))
+    if ((!is_cat && argc - index > 1) || (is_cut && !state[0]))
         usage(2);
     if (is_wc && flags == 1)
         name = "line_count";
     uint8_t trap = 0;
-    guest = wtime_aot_new(NULL, NULL, 0, &trap);
+    if (!guest)
+        guest = wtime_aot_new(NULL, NULL, 0, &trap);
     if (!guest) {
-        fprintf(stderr, "Squid initialization failed (trap %u)\n", trap);
+        dprintf(STDERR_FILENO, "Squid initialization failed (trap %u)\n", trap);
         return 1;
     }
     struct stat dest;
     if (fstat(STDOUT_FILENO, &dest))
         fail("stdout");
     do {
-        const char *path = argv[optind];
+        const char *path = argv[index];
         int use_stdin = !path || !strcmp(path, "-");
         int fd = use_stdin ? STDIN_FILENO : open(path, O_RDONLY);
+        if (!use_stdin)
+            opened = fd;
         if (fd < 0)
             fail(path);
         struct stat source;
@@ -242,7 +296,7 @@ int main(int argc, char **argv) {
             fail("input");
         if (S_ISREG(source.st_mode) && source.st_dev == dest.st_dev &&
             source.st_ino == dest.st_ino) {
-            fputs("Input and output are the same file\n", stderr);
+            dprintf(STDERR_FILENO, "Input and output are the same file\n");
             return 1;
         }
         if (!lines || state[0]) {
@@ -251,8 +305,10 @@ int main(int argc, char **argv) {
             else
                 stream(fd, name);
         }
-        if (!use_stdin)
+        if (!use_stdin) {
             close(fd);
+            opened = -1;
+        }
         if (is_wc) {
             if (!flags)
                 flags = 7;
@@ -264,18 +320,58 @@ int main(int argc, char **argv) {
                 } else
                     width = 7;
             }
-            const char *sep = "";
+            char counts[96];
+            int len = 0;
             for (int i = 0; i < 3; i++) {
                 if (flags & (1u << i)) {
-                    printf("%s%*" PRIu64, sep, width, state[i]);
-                    sep = " ";
+                    len += snprintf(counts + len, sizeof counts - len, "%s%*" PRIu64,
+                                    len ? " " : "", width, state[i]);
                 }
             }
             if (path)
-                printf(" %s", path);
-            if (putchar('\n') == EOF || fflush(stdout))
-                fail("stdout");
+                counts[len++] = ' ';
+            write_all(STDOUT_FILENO, (uint8_t *)counts, len);
+            if (path)
+                write_all(STDOUT_FILENO, (const uint8_t *)path, strlen(path));
+            write_all(STDOUT_FILENO, (const uint8_t *)"\n", 1);
         }
-    } while (++optind < argc);
-    wtime_aot_drop(guest);
+    } while (++index < argc);
+    return 0;
 }
+
+void squid_core_drop(void) {
+    if (guest)
+        wtime_aot_drop(guest);
+    guest = NULL;
+}
+
+int squid_core(int argc, char **argv) {
+    memset(state, 0, sizeof state);
+    opened = -1;
+    spool = NULL;
+    int status;
+    switch (setjmp(abort_command)) {
+    case 0:
+        status = run(argc, argv);
+        break;
+    case 1:
+        squid_core_drop();
+        status = 1;
+        break;
+    case 2:
+        status = 2;
+        break;
+    default:
+        status = 0;
+        break; // --help
+    }
+    if (opened >= 0)
+        close(opened);
+    if (spool)
+        fclose(spool);
+    return status;
+}
+
+#ifndef SQUID_MODULE
+int main(int argc, char **argv) { return squid_core(argc, argv); }
+#endif

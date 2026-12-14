@@ -18,7 +18,10 @@ cases = 0
 def check(args, data=None, expected=None):
     global cases
     def output(tool):
-        p = subprocess.run([tool, *args], input=data, capture_output=True, timeout=5,
+        cmd = [tool, *args]
+        if tool == RG and os.environ.get("SQUID_BUILTINS"):
+            cmd = ["zsh", "-f", "-c", 'source "$0" && sq-rg "$@"', ROOT / "builtins.zsh", *args]
+        p = subprocess.run(cmd, input=data, capture_output=True, timeout=5,
                            stdin=subprocess.DEVNULL if data is None else None, env=ENV)
         if p.returncode > 1 and expected != 2:
             raise AssertionError((tool, args, p.returncode, p.stderr[:200]))

@@ -4,9 +4,13 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[lib]
+path = "src/rg.rs"
+crate-type = ["rlib", "staticlib"]
+
 [[bin]]
 name = "rg"
-path = "src/rg.rs"
+path = "src/main.rs"
 
 [dependencies]
 ignore = "0.4.35"

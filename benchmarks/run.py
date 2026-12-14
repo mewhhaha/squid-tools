@@ -1,4 +1,4 @@
-"""Measure paired fresh processes in a warm zsh. No historical commands run."""
+"""Measure external commands and optional builtins in a warm zsh. No historical commands run."""
 import argparse
 import hashlib
 import json
@@ -15,7 +15,7 @@ HERE = ROOT / "benchmarks"
 BIN = ROOT / "build"
 os.chdir(ROOT)
 env = dict(os.environ, LC_ALL="C")
-for var in ("RIPGREP_CONFIG_PATH", "POSIXLY_CORRECT"):
+for var in ("RIPGREP_CONFIG_PATH", "POSIXLY_CORRECT", "SQ_BENCH_MODULE", "SQ_BENCH_BASE", "SQ_BENCH_ALTERNATE"):
     env.pop(var, None)
 
 TOOLS = {"head": ["-n", "40"], "tail": ["-n", "40"], "wc": ["-l"],
@@ -27,37 +27,61 @@ PATTERNS = {
 }
 
 
-def measure(key, tool, args, rounds, mode="direct", unordered=False):
+def measure(key, tool, args, rounds, mode="direct", unordered=False, *,
+            modules=False, baseline=None, alternate=None):
     ref = shutil.which(tool)
     binary = BIN / tool
     if not ref or binary.samefile(ref):
         raise SystemExit(f"Put the original {tool} on PATH")
-    payload = (ROOT / "src/tools.sq").read_bytes() if mode == "pipe" else None
+    payload = (HERE / "fixtures/source.sq").read_bytes() if mode == "pipe" else None
 
-    def check(cmd):
+    def check(cmd, args):
         p = subprocess.run([*cmd, *args], input=payload, env=env, capture_output=True, timeout=15)
         assert p.returncode in (0, 1) and not p.stderr, (key, p.stderr[:200])
         result = sorted(p.stdout.splitlines()) if unordered else p.stdout
         return p.returncode, result
 
-    stock = check([ref])
-    assert stock == check([binary]), f"output mismatch in {key}"
-    if mode == "guard":
-        assert stock == check(["zsh", "-f", "-c", 'source ./aliases.zsh; rg "$@"', "bench"])
+    shell = ["zsh", "-f", "-c"]
+    commands = [[binary]]
+    timing_env = env.copy()
+    if modules:
+        name = "rg" if mode == "guard" else "sq-" + tool
+        timing_env["SQ_BENCH_MODULE"] = name
+        commands.append([*shell, 'source ./builtins.zsh && source ./aliases.zsh && "$@"', "bench", name])
+        if baseline:
+            commands.append([baseline / tool])
+            timing_env["SQ_BENCH_BASE"] = str(baseline / tool)
+    elif mode == "guard":
+        commands.append([*shell, 'source ./aliases.zsh && rg "$@"', "bench"])
+    stock = check([ref], args)
+    for cmd in commands:
+        assert stock == check(cmd, args), f"output mismatch in {key}, {cmd}"
+    if alternate:
+        timing_env["SQ_BENCH_ALTERNATE"] = alternate
+        alt_args = [args[0], alternate, *args[2:]]
+        other = check([ref], alt_args)
+        assert other[0] == stock[0]
+        for cmd in commands:
+            assert other == check(cmd, alt_args), f"alternate mismatch in {key}, {cmd}"
     output = subprocess.check_output(
         ["zsh", "-f", HERE / "time.zsh", mode, str(rounds), ref, binary, str(stock[0]), *args],
-        env=env, text=True, timeout=180)
+        env=timing_env, text=True, timeout=180)
     pairs = [list(map(float, s.split())) for s in output.splitlines()]
     assert len(pairs) == rounds
+    if modules:
+        med = [statistics.median(c) for c in zip(*pairs)]
+        assert len(med) == (4 if baseline else 3)
+        print(f"{key:32} " + " ".join(f"{m:8.1f}" for m in med) + f" {med[0]/med[2]:6.1f}×", flush=True)
+        return {"mode": mode, "samples_us": pairs}
     left, right = (statistics.median(c) for c in zip(*pairs))
     delta = statistics.median(a - b for a, b in pairs)
     print(f"{key:32} {left:8.1f} {right:8.1f} {delta:+9.1f}", flush=True)
     return {"mode": mode, "pairs_us": pairs}
 
 
-def run(rounds, work):
+def run(rounds, work, measure=measure):
     rows = {}
-    source = (ROOT / "src/tools.sq").read_bytes()
+    source = (HERE / "fixtures/source.sq").read_bytes()
     for size, copies in [("small", 1), ("medium", 16), ("large", 512)]:
         path = work / (size + ".sq")
         path.write_bytes(source * copies)
@@ -85,6 +109,18 @@ def run(rounds, work):
     return rows
 
 
+def metadata(rounds):
+    return {"platform": platform.platform(), "load_start": os.getloadavg(), "rounds": rounds,
+            "cpu": next(s.split(": ")[1] for s in Path("/proc/cpuinfo").read_text().splitlines()
+                        if s.startswith("model name")),
+            "source_bytes": (HERE / "fixtures/source.sq").stat().st_size,
+            "versions": {tool: subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
+                         for tool in ("squid", "rg", "wc", "zsh", "rustc", "clang")},
+            "sha256": {tool: hashlib.sha256(Path(path).read_bytes()).hexdigest() for tool, path in
+                       [("rg", shutil.which("rg")), ("build/rg", BIN / "rg"),
+                        ("build/squid-tools", BIN / "squid-tools"), ("fixture", HERE / "fixtures/source.sq")]}}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--rounds", type=int, default=80)
@@ -92,15 +128,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.rounds < 2:
         parser.error("--rounds must be at least 2")
-    meta = {"platform": platform.platform(), "load_start": os.getloadavg(), "rounds": args.rounds,
-            "cpu": next(s.split(": ")[1] for s in Path("/proc/cpuinfo").read_text().splitlines()
-                        if s.startswith("model name")),
-            "source_bytes": (ROOT / "src/tools.sq").stat().st_size,
-            "versions": {tool: subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
-                         for tool in ("squid", "rg", "wc", "zsh", "rustc", "clang")},
-            "sha256": {tool: hashlib.sha256(Path(path).read_bytes()).hexdigest() for tool, path in
-                       [("rg", shutil.which("rg")), ("build/rg", BIN / "rg"),
-                        ("build/squid-tools", BIN / "squid-tools"), ("fixture", ROOT / "src/tools.sq")]}}
+    meta = metadata(args.rounds)
     with tempfile.TemporaryDirectory(dir="build") as directory:
         rows = run(args.rounds, Path(directory))
     meta["load_end"] = os.getloadavg()
