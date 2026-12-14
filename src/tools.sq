@@ -1,0 +1,113 @@
+// Each ABI byte array starts with four little-endian U64s of stream state.
+// The host carries that header from one call to the next. An empty payload
+// marks EOF for filters that need to terminate an unfinished line.
+import * as bytes from "std/bytes"
+
+const start: U32 = 32
+
+func header a -> b -> c -> d: #[U8] =>
+  let out = bytes.with_capacity start
+  out := bytes.append_u64_le a self
+  out := bytes.append_u64_le b self
+  out := bytes.append_u64_le c self
+  return bytes.append_u64_le d out
+
+io cat (input: #[U8]): #[U8] =>
+  return input
+
+io wc (input: #[U8]): #[U8] =>
+  let lines = bytes.read_u64_le 0 input
+  let words = bytes.read_u64_le 8 input
+  let size = bytes.read_u64_le 16 input
+  let inside = bytes.read_u64_le 24 input
+  for i in start..input.length:
+    let ch = input[i]
+    if ch == 10:
+      lines := self + 1
+    // GNU wc treats nonbreaking space as a separator even in the C locale.
+    if ch == 32 or ch == 160 or (ch >= 9 and ch <= 13):
+      inside := 0
+    else:
+      if inside == 0:
+        words := self + 1
+      inside := 1
+  return header lines words (size + (input.length - start).to_u64) inside
+
+io head (input: #[U8]): #[U8] =>
+  let left = bytes.read_u64_le 0 input
+  let end = start
+  for i in start..input.length:
+    if left == 0:
+      break
+    if input[i] == 10:
+      left := self - 1
+    end := i + 1
+  if end < start or end > input.length:
+    return @panic "invalid head block"
+  let out = header left 0 0 0
+  return bytes.extend_view (&input[start..end]) out
+
+// Visit blocks backwards. A final LF terminates the last line, so skip
+// it once. Return the offset for the host to resume forward reading.
+io tail (input: #[U8]): #[U8] =>
+  let left = bytes.read_u64_le 0 input
+  let skip = bytes.read_u64_le 8 input
+  for j in start..input.length:
+    let i = input.length - 1 - (j - start)
+    if i >= input.length:
+      return @panic "invalid tail block"
+    if skip == 0 and input[i] == 10:
+      left := self - 1
+      if left == 0:
+        return header 0 0 (i + 1 - start).to_u64 0
+    skip := 0
+  return header left 0 0 0
+
+func number (n: U64) -> (out: own #[U8]): #[U8] =>
+  let threshold = 100000u64
+  for _i in 0..5:
+    if n < threshold:
+      out := self.push 32u8
+    threshold := self / 10
+  out := bytes.append_u64 n self
+  return out.push 9u8
+
+io nl (input: #[U8]): #[U8] =>
+  let n = bytes.read_u64_le 0 input
+  let all_lines = bytes.read_u64_le 8 input
+  let open_line = bytes.read_u64_le 16 input
+  let out = header 0 all_lines 0 0
+  for i in start..input.length:
+    let ch = input[i]
+    if open_line == 0:
+      if all_lines == 0 and ch == 10:
+        for _j in 0..7:
+          out := self.push 32u8
+      else:
+        n := self + 1
+        out := number n self
+    out := self.push ch
+    open_line := if ch == 10 then 0 else 1
+  if input.length == start and open_line != 0:
+    out := self.push 10u8
+  out := bytes.write_u64_le 0 n self
+  return bytes.write_u64_le 16 open_line out
+
+// Select a closed, one-based byte range on each line.
+io cut (input: #[U8]): #[U8] =>
+  let first = bytes.read_u64_le 0 input
+  let last = bytes.read_u64_le 8 input
+  let pos = bytes.read_u64_le 16 input
+  let out = header first last 0 0
+  for i in start..input.length:
+    let ch = input[i]
+    if ch == 10:
+      out := self.push ch
+      pos := 0
+    else:
+      pos := self + 1
+      if pos >= first and pos <= last:
+        out := self.push ch
+  if input.length == start and pos != 0:
+    out := self.push 10u8
+  return bytes.write_u64_le 16 pos out

@@ -1,0 +1,68 @@
+"""Black-box comparisons against the system's coreutils, in the C locale."""
+import os
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "build"
+ENV = dict(os.environ, LC_ALL="C", PATH="/usr/bin:/bin")
+ENV.pop("POSIXLY_CORRECT", None)
+cases = 0
+
+
+def run(argv, data):
+    return subprocess.run(argv, input=data, capture_output=True, env=ENV,
+                          check=True, timeout=5).stdout
+
+
+def compare(args, data):
+    global cases
+    expected = run(args, data)
+    actual = run([BIN / args[0], *args[1:]], data)
+    if expected != actual:
+        pos = next((i for i, (x, y) in enumerate(zip(expected, actual))
+                    if x != y), min(len(expected), len(actual)))
+        raise AssertionError(f"{args} on {len(data)} bytes at {pos}: "
+                             f"{expected[pos:pos+50]!r} != {actual[pos:pos+50]!r}")
+    cases += 1
+
+
+rng = random.Random(42)
+samples = [
+    b"", b"\n", b"a", b"one\ntwo\nthree\n", b"\n\nx\n  \n\t\nend",
+    b"a\xa0b", b"a\x00b\xff\t\xc0\r\n\v\f x", "八🐙\nÄÖÜ".encode(),
+    b"\n" * 32769, b"x" * 32767 + b"\n" + b"last\n",
+    b"start\n" + b"x" * 100000 + b"\nlast",
+    b"x" * 32768 + b"\n\na", b"1\n" + b"23\n" * 20000,
+    rng.randbytes(110000),
+]
+commands = [
+    "cat", "wc", "wc -l", "wc -w", "wc -c", "wc -cl",
+    "head", "tail", "nl", "nl -ba", "cut -b1", "cut -b 3-",
+    "cut -b 2-4", "cut -b 32765-32772",
+    *(f"{name} -n {n}" for name in ("head", "tail") for n in (0, 1, 2, 100000)),
+]
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "sample"
+    for data in samples:
+        path.write_bytes(data)
+        for command in commands:
+            compare(command.split(), data)
+            compare([*command.split(), str(path)], b"")
+    compare(["cat", str(path), "-", str(path)], b"stdin")
+    with path.open("ab") as dest:
+        p = subprocess.run([BIN / "cat", path], stdout=dest, stderr=subprocess.PIPE, timeout=3)
+        assert p.returncode == 1 and p.stderr
+    for args in ("cut", "cut -b0", "cut -b2-1", "head -n -3", "wc -z", "tail -n x"):
+        p = subprocess.run([BIN / "squid-tools", *args.split()], input=b"x",
+                           capture_output=True, timeout=3)
+        assert p.returncode == 2 and p.stderr, args
+    # head must finish even while the writer keeps the pipe open.
+    with subprocess.Popen([BIN / "head", "-n1"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as p:
+        p.stdin.write(b"only\n")
+        p.stdin.flush()
+        assert p.wait(timeout=3) == 0 and p.stdout.read() == b"only\n"
+print(f"{cases} coreutils comparisons passed, plus usage and pipe checks")
