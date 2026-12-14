@@ -78,6 +78,22 @@ Run `make test` with Python 3, zsh, rustfmt, GNU coreutils and stock ripgrep on 
 
 ## Benchmarks and optional zsh routing
 
+The zsh builtins beat GNU coreutils and ripgrep by **10× or more in 46 of 69 cases** on a busy 16-thread machine. All 15 small-file cases and 14 of 15 medium-file cases cleared that threshold. The standalone executables reached it in zero cases. [Full results](benchmarks/SPEED.md) · [Method and CPU check](benchmarks/README.md) · [Raw timings](benchmarks/speed.json)
+
+| Command | 3.7 kB file | 60 kB file | 1.92 MB file |
+| --- | ---: | ---: | ---: |
+| `head -n 40` | 25.4× | 16.4× | 12.6× |
+| `tail -n 40` | 24.1× | 17.9× | 13.0× |
+| `cat` | 37.0× | 30.7× | 16.4× |
+| `wc -l` | 32.4× | 20.6× | 3.8× |
+| `cut -c 1-80` | 23.2× | 11.3× | 14.0× |
+| `nl -ba` | 19.3× | 8.9× | 8.0× |
+| `rg -n` across nine queries | 17.2–27.4× | 12.0–22.2× | 1.9–4.2× |
+
+The table shows stock median wall time divided by builtin median, with files in the OS cache and output redirected to `/dev/null`. It includes the optional search function for `rg`. Two alternating-query tests cleared 10× too. The shell still starts a producer for pipelines, which reached 2.4–3.6×. Recursive content searches reached 1.5–4.0×. Machine load makes process startup expensive, so expect different results on an idle machine.
+
+**Estimated savings** across the recorded command mix with 60 kB files were about **29 minutes** for compatible calls to all seven tools, including about **4.7 minutes** for the guarded `rg` function alone. This assumes direct use of the prefixed core tools for supported arguments in long-lived shells. Loading the modules and function once per session would cost about 3 seconds across all sessions. The estimates sum command time, and overlapping work can reduce actual waiting time.
+
 Run `make bench-modules` to compare stock commands, fresh executables and builtins. The report goes to `build/SPEED.md`. Run `make bench` for the standalone comparison. Both use aggregate counts from 4,478 sessions and leave your local command history alone.
 
 To try the single-file search shortcut in the current zsh session, keep stock ripgrep on your path and run the following from this checkout.
@@ -89,3 +105,7 @@ unfunction rg
 ```
 
 The function selects Squid Tools for `rg [-n] PATTERN FILE` with redirected output, a recognized source or text extension, and no ripgrep configuration. With the modules loaded it calls `sq-rg`. Otherwise it starts `build/rg`. It assumes plain text. Other calls go to `command rg`. This leaves interactive terminal output, directory searches and unsupported options with stock ripgrep. Avoid putting the whole build directory first on your path.
+
+### Avoiding a pipeline
+
+For one matching plain-text file, use `sq-rg -n -m 40 PATTERN FILE` for the first 40 matching lines or `sq-rg -c PATTERN FILE` to count them. These ran **29.4×** and **23.1×** faster than stock `rg | head -n 40` and `rg | wc -l` in a [separate comparison](benchmarks/README.md#search-pipelines). Check exit codes when scripting. With no matches, search returns 1 and `-c` omits the zero. With multiple files, limits and counts apply per file.
