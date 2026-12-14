@@ -11,17 +11,18 @@ make test
 make bench
 ```
 
-For the longer recorded run and optional real-source comparison, use a clean [Squid checkout](https://github.com/mewhhaha/squid-lang/tree/6b73811c14d6cafc5bd7d55c182eef4ba1bb22d9) alongside this repository.
+For the recorded run and optional real-source comparison, use a clean [Squid checkout](https://github.com/mewhhaha/squid-lang/tree/6b73811c14d6cafc5bd7d55c182eef4ba1bb22d9) alongside this repository.
 
 ```sh
-python3 benchmarks/run.py --rounds 120
+python3 benchmarks/run.py --rounds 80
 python3 -B benchmarks/project.py ../squid-lang
-python3 benchmarks/report.py build/results.json build/project.json
+python3 -B benchmarks/fallback.py
+python3 benchmarks/report.py build/results.json build/project.json build/aliases.svg build/fallback.json
 ```
 
 ## Measurements
 
-Each case checks exit status and stdout first. Directory comparisons sort lines because stock ripgrep walks files concurrently. The timer alternates stock-first and candidate-first in a persistent `zsh -f` process. Each timed command starts a fresh process, with output redirected to `/dev/null` and input in the filesystem cache. Four pairs warm each case. The largest inputs use one quarter of the rounds and the fallback control uses three times the rounds. The machine was shared and busy. Compare paired changes within a row, not absolute times across rows.
+Each case checks exit status and stdout first. Directory comparisons sort lines because stock ripgrep walks files concurrently. The timer alternates stock-first and candidate-first in a persistent `zsh -f` process. Each timed command starts a fresh process, with output redirected to `/dev/null` and input in the filesystem cache. Four pairs warm each case. The largest inputs use one quarter of the rounds and the fallback control uses three times the rounds. The recorded run adds ten 200-pair blocks of the same fallback command because the initial control had high variance. All 2,240 pairs contribute to the pooled estimate. The machine was shared and busy. Compare paired changes within a row, not absolute times across rows.
 
 [The driver](run.py) repeats `src/tools.sq` 1, 16 and 512 times. Pipe cases use a zsh builtin producer writing the small fixture. Utility cases use `head -n 40`, `tail -n 40`, `wc -l`, `cat`, `nl -ba` and `cut -c 1-80`. Search cases use three queries per class, including misses. The synthetic tree has 256 files, one in 16 with an extra matching line. [The project check](project.py) uses `std/io.sq`, `std/regex.sq`, `std/bytes.sq` and the complete `compiler-goose/src` tree.
 

@@ -12,6 +12,7 @@ path = "src/rg.rs"
 ignore = "0.4.35"
 memchr = "2.8"
 regex = "1.12"
+regex-syntax = "0.8"
 
 [profile.release]
 strip = true

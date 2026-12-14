@@ -161,7 +161,11 @@ fn options() -> io::Result<Options> {
 enum Matcher {
     Files,
     Literals(scanner::Scanner),
-    Regex(Regex),
+    Regex {
+        re: Regex,
+        warmup: usize,
+        filter: Option<scanner::Scanner>,
+    },
 }
 impl Matcher {
     fn new(o: &Options) -> io::Result<Self> {
@@ -192,12 +196,43 @@ impl Matcher {
         } else {
             pattern.to_owned()
         };
-        Ok(Self::Regex(
-            RegexBuilder::new(&pat)
-                .case_insensitive(o.insensitive)
-                .build()
-                .map_err(invalid)?,
-        ))
+        let re = RegexBuilder::new(&pat)
+            .case_insensitive(o.insensitive)
+            .build()
+            .map_err(invalid)?;
+        // Avoid paying for a second parse and guest setup on short searches.
+        // Zero means disabled or already attempted. Count bytes across files.
+        let warmup = if o.insensitive { 0 } else { 128 * 1024 };
+        Ok(Self::Regex {
+            re,
+            warmup,
+            filter: None,
+        })
+    }
+
+    // Only prune when every possible match starts with one of a small
+    // number of nonempty literals. Extracted prefixes can be inexact,
+    // so the regex always makes the final decision on a whole line.
+    fn prefixes(pattern: &str) -> Option<scanner::Scanner> {
+        let hir = regex_syntax::ParserBuilder::new()
+            .utf8(false)
+            .build()
+            .parse(pattern)
+            .ok()?;
+        let seq = regex_syntax::hir::literal::Extractor::new().extract(&hir);
+        let literals = seq.literals()?;
+        if !(1..=4).contains(&literals.len()) {
+            return None;
+        }
+        let mut words = Vec::new();
+        for literal in literals {
+            let word = std::str::from_utf8(literal.as_bytes()).ok()?;
+            if word.len() < 3 || word.len() > 255 || word.contains('\n') {
+                return None;
+            }
+            words.push(word);
+        }
+        scanner::Scanner::new(&words).ok()
     }
 
     fn scan(&mut self, block: &[u8], hits: &mut Vec<usize>) -> io::Result<()> {
@@ -205,7 +240,21 @@ impl Matcher {
         match self {
             Self::Files => unreachable!("file listing never scans contents"),
             Self::Literals(scanner) => scanner.scan(block, hits),
-            Self::Regex(re) => {
+            Self::Regex { re, warmup, filter } => {
+                if *warmup > 0 {
+                    *warmup = warmup.saturating_sub(block.len());
+                    if *warmup == 0 {
+                        *filter = Self::prefixes(re.as_str());
+                    }
+                }
+                if let Some(scanner) = filter {
+                    scanner.scan(block, hits)?;
+                    hits.retain(|&start| {
+                        let data = &block[start..];
+                        re.is_match(&data[..memchr(b'\n', data).unwrap_or(data.len())])
+                    });
+                    return Ok(());
+                }
                 let mut start = 0;
                 for end in memchr_iter(b'\n', block).chain(std::iter::once(block.len())) {
                     if start < block.len() && re.is_match(&block[start..end]) {

@@ -55,6 +55,12 @@ with tempfile.TemporaryDirectory() as tmp:
         for args in patterns:
             check(args, data)
             check([*args, str(path)])
+    # Exercise required prefixes after the regex scanner warms up. Reject
+    # false positives, retain alternate prefixes, and allow empty matches.
+    large = b"unrelated line\n" * 10000 + b"parse_module_extra\nparse_module\ncheck_module\nALPHA\n"
+    for pattern in (r"\b(check|parse)_module\b", "^parse_.*extra$", "optional|^$",
+                    "(?i)alpha", "(check|parse)_module$", "parse_module|unrelated"):
+        check(["-n", pattern], large)
     check(["-an", "alpha"], b"alpha\0alpha\n")
     check(["-n", "["], b"", expected=2)
     check(["alpha", "missing.txt"], expected=2)

@@ -33,6 +33,8 @@ Search reads a pipe, an explicit file or a directory tree. With no paths or redi
 
 [Squid's SIMD scanner](src/search.sq) handles case-sensitive literals and up to eight literal alternatives of 1–255 bytes apiece. It checks possible starts and ends 16 positions at a time, verifies candidates and skips the rest of each matching line. The [Rust host](src/rg.rs) lends input blocks to Squid, merges duplicate lines and formats the output. It uses the Rust `regex` crate for other patterns and `ignore` for directory traversal, globs and ignore files.
 
+After scanning 128 KiB, the host looks for required regex prefixes. When every possible match starts with one of up to four suitable prefixes, Squid filters the lines and Rust verifies each candidate against the full regex. Small searches skip the extra setup.
+
 This is a single-threaded subset for plain text and redirected output. Use stock ripgrep for context lines, terminal styling, PCRE2, multiline search, configuration files and encoding detection. Squid Tools stops at a block containing NUL unless you pass `-a`. Binary diagnostics and directory ordering may differ from ripgrep.
 
 ## What's in the workshop
@@ -57,6 +59,12 @@ Run `make test` with Python 3, zsh, rustfmt, GNU coreutils and stock ripgrep on 
 ## Benchmarks and optional zsh routing
 
 [Results and estimated savings](benchmarks/RESULTS.md) · [Reproduction and assumptions](benchmarks/README.md)
+
+The optional `rg` function is the only shortcut I'd use for speed on this machine. Of 427,497 recorded ripgrep calls, an estimated 152,663 fit the single-file shortcut. Applying measured differences to that mix gives **77 seconds saved** with 60 kB files, or **130 seconds saved** with queries from three real Squid files. Replacing compatible calls to all seven commands would **add about 130 seconds** in the 60 kB scenario.
+
+![Estimated seconds saved across 4,478 sessions for 60 kB files. Search saves 77 seconds. Head and tail add 94 and 80 seconds respectively.](benchmarks/aliases.svg)
+
+These are estimates of cumulative command time on a busy machine. Actual file sizes, shell settings and overlapping commands will change how much anyone waits.
 
 Run `make bench` to measure the tools on this machine. It uses the checked-in usage counts and does not read your local command history.
 

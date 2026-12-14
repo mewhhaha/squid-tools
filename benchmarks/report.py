@@ -13,6 +13,10 @@ meta = run["meta"]
 sizes = ["small", "medium", "large"]
 tools = ["rg", "head", "tail", "cat", "wc", "nl", "cut"]
 pairs = {k: v["pairs_us"] for k, v in run["cases"].items()}
+primary_pairs = sum(map(len, pairs.values()))
+if len(sys.argv) > 4:
+    followup = json.loads(Path(sys.argv[4]).read_text())
+    pairs["rg.fallback"].extend(followup["pairs_us"])
 deltas = {k: [a - b for a, b in v] for k, v in pairs.items()}
 typical = {k: stats.median(v) for k, v in deltas.items()}
 # Delegation launches exactly the same program. Never credit a noisy speedup.
@@ -127,8 +131,13 @@ print("\n## Run details\n")
 print(f"{meta['cpu']} · {meta['platform']}\n")
 print(" · ".join(meta["versions"].values()) + "\n")
 print(f"One-minute system load went from {meta['load_start'][0]:.1f} to {meta['load_end'][0]:.1f}. "
-      f"Across {len(pairs)} cases, {sum(map(len, pairs.values())):,} pairs were timed after four warm-up pairs per case. "
+      f"Across {len(pairs)} cases, {primary_pairs:,} pairs were timed after four warm-up pairs per case. "
       f"The three file sizes were {meta['source_bytes']:,}, {meta['source_bytes'] * 16:,} and {meta['source_bytes'] * 512:,} bytes.\n")
+if len(sys.argv) > 4:
+    print(f"The first {meta['rounds']*3} fallback pairs were noisy. The report pools them with "
+          f"[{len(followup['pairs_us']):,} additional pairs](fallback.json) from the same command. "
+          "Each extra 0.1 ms of delegation cost reduces estimated savings by "
+          f"{fallback / 1e4:.1f} seconds.\n")
 print("[Method and limitations](README.md) · [Raw timings](results.json) · [Aggregate usage](usage.json)")
 
 if len(sys.argv) > 2:
@@ -144,7 +153,38 @@ if len(sys.argv) > 2:
         timed("Standard library " + group, [f"rg.project.{group}.{i}" for i in range(3)])
     for group in ("tree", "glob", "regex"):
         timed("Compiler " + group, ["compiler." + group])
-    print(f"\nUsing these three files for the alias model gives "
-          f"{estimate(model('rg', 'project', usage)):+.1f} seconds across the recorded history. "
+    m = model("rg", "project", usage)
+    direct = estimate({k:v for k,v in m.items() if k != "rg.fallback"})
+    print(f"\nThe selected file searches alone save an estimated {direct:.1f} seconds. "
+          f"Using these three files for the alias model gives "
+          f"{estimate(m):+.1f} seconds across the recorded history after delegation. "
           "Directory searches are excluded because the function delegates them. "
           "[Project timings](project.json)")
+
+# Optionally render the middle scenario with a common, centered zero axis.
+if len(sys.argv) > 3:
+    gains = {t: estimate(model(t, "medium", usage)) for t in tools}
+    scale = 246 / max(1, max(map(abs, gains.values())))
+    chart = ['<svg xmlns="http://www.w3.org/2000/svg" width="840" height="424" '
+             'viewBox="0 0 840 424" font-family="system-ui,sans-serif" fill="#243f42">',
+             '<title>Estimated seconds saved by replacing compatible commands</title>',
+             '<rect width="840" height="424" rx="14" fill="#fff9ee"/>',
+             '<text x="32" y="42" font-size="24" font-weight="700">Estimated time saved by tool</text>',
+             '<text x="32" y="71" font-size="15">Across 4,478 recorded sessions, assuming '
+             f'{meta["source_bytes"] * 16:,}-byte files and {meta["source_bytes"]:,}-byte pipes</text>',
+             '<g font-size="14" font-weight="600">',
+             '<text x="438" y="107" text-anchor="end" fill="#a6442e">Extra time</text>',
+             '<text x="462" y="107" fill="#11665e">Time saved</text></g>',
+             '<path d="M450 118V390" stroke="#607774"/>']
+    for i, (tool, gain) in enumerate(sorted(gains.items(), key=lambda t: -t[1])):
+        y = 134 + i * 39
+        dx = gain * scale
+        color, align, pad = ("#197970", "start", 9) if dx >= 0 else ("#c05940", "end", -9)
+        chart.extend([
+            f'<text x="32" y="{y+6}" font-family="monospace" font-size="18">{tool}</text>',
+            f'<rect x="{450+min(dx, 0):.2f}" y="{y-10}" width="{abs(dx):.2f}" '
+            f'height="20" rx="3" fill="{color}"/>',
+            f'<text x="{450+dx+pad:.2f}" y="{y+5}" font-size="16" '
+            f'text-anchor="{align}">{gain:+.1f} s</text>'])
+    chart.append("</svg>")
+    Path(sys.argv[3]).write_text("\n".join(chart) + "\n")

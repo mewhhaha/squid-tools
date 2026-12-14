@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="424" viewBox="0 0 840 424" font-family="system-ui,sans-serif" fill="#243f42">
+<title>Estimated seconds saved by replacing compatible commands</title>
+<rect width="840" height="424" rx="14" fill="#fff9ee"/>
+<text x="32" y="42" font-size="24" font-weight="700">Estimated time saved by tool</text>
+<text x="32" y="71" font-size="15">Across 4,478 recorded sessions, assuming 59,872-byte files and 3,742-byte pipes</text>
+<g font-size="14" font-weight="600">
+<text x="438" y="107" text-anchor="end" fill="#a6442e">Extra time</text>
+<text x="462" y="107" fill="#11665e">Time saved</text></g>
+<path d="M450 118V390" stroke="#607774"/>
+<text x="32" y="140" font-family="monospace" font-size="18">rg</text>
+<rect x="450.00" y="124" width="201.56" height="20" rx="3" fill="#197970"/>
+<text x="660.56" y="139" font-size="16" text-anchor="start">+77.0 s</text>
+<text x="32" y="179" font-family="monospace" font-size="18">wc</text>
+<rect x="448.86" y="163" width="1.14" height="20" rx="3" fill="#c05940"/>
+<text x="439.86" y="178" font-size="16" text-anchor="end">-0.4 s</text>
+<text x="32" y="218" font-family="monospace" font-size="18">cut</text>
+<rect x="435.44" y="202" width="14.56" height="20" rx="3" fill="#c05940"/>
+<text x="426.44" y="217" font-size="16" text-anchor="end">-5.6 s</text>
+<text x="32" y="257" font-family="monospace" font-size="18">cat</text>
+<rect x="417.71" y="241" width="32.29" height="20" rx="3" fill="#c05940"/>
+<text x="408.71" y="256" font-size="16" text-anchor="end">-12.3 s</text>
+<text x="32" y="296" font-family="monospace" font-size="18">nl</text>
+<rect x="411.05" y="280" width="38.95" height="20" rx="3" fill="#c05940"/>
+<text x="402.05" y="295" font-size="16" text-anchor="end">-14.9 s</text>
+<text x="32" y="335" font-family="monospace" font-size="18">tail</text>
+<rect x="241.09" y="319" width="208.91" height="20" rx="3" fill="#c05940"/>
+<text x="232.09" y="334" font-size="16" text-anchor="end">-79.8 s</text>
+<text x="32" y="374" font-family="monospace" font-size="18">head</text>
+<rect x="204.00" y="358" width="246.00" height="20" rx="3" fill="#c05940"/>
+<text x="195.00" y="373" font-size="16" text-anchor="end">-94.0 s</text>
+</svg>
