@@ -13,7 +13,7 @@ python3 -B benchmarks/cpu.py
 zsh -f benchmarks/pipelines.zsh > build/pipelines.csv
 ```
 
-The default run produces `build/speed.json` and `build/SPEED.md`. The [recorded implementation](https://github.com/mewhhaha/squid-tools/tree/c14a04b) also used a clean [Squid source tree](https://github.com/mewhhaha/squid-lang/tree/6b73811c14d6cafc5bd7d55c182eef4ba1bb22d9) for 12 project cases.
+The default run produces `build/speed.json` and `build/SPEED.md`. The [recorded implementation](https://github.com/mewhhaha/squid-tools/tree/026a894) also used a clean [Squid source tree](https://github.com/mewhhaha/squid-lang/tree/6b73811c14d6cafc5bd7d55c182eef4ba1bb22d9) for 12 project cases.
 
 ```sh
 make bench-modules BENCH_ARGS='--rounds 40 --project ../squid-lang'
@@ -27,23 +27,42 @@ Ordinary searches repeat one query. Two more cases alternate `open_line` with `h
 
 [The driver](run.py) repeats the [fixed source fixture](fixtures/source.sq) 1, 16 and 512 times. Pipe cases use a zsh builtin producer writing the small fixture. Utility cases use `head -n 40`, `tail -n 40`, `wc -l`, `cat`, `nl -ba` and `cut -c 1-80`. Search cases use three queries per class, including misses. The synthetic tree has 256 files, one in 16 with an extra matching line. [The project check](project.py) uses `std/io.sq`, `std/regex.sq`, `std/bytes.sq` and the complete `compiler-goose/src` tree.
 
+## Previous build
+
+[Paired samples](revisions.json) compare [46fc080](https://github.com/mewhhaha/squid-tools/tree/46fc080) with [026a894](https://github.com/mewhhaha/squid-tools/tree/026a894). The [driver](revisions.py) alternates two persistent zsh processes, one per build, reversing their order each round. It checks both against stock before timing, rejects delegation and excludes two warm-up batches. Each case has 12 batches of four calls per side. In the JSON, `1` enables block reuse and `0` disables it. Each pair is previous and current elapsed time in microseconds.
+
+The new build was faster in 41 of 69 cases with reuse and 49 of 69 without it. The median change across all cases was −3.9% and −7.1% respectively. The table shows selected medians in microseconds. Negative changes mean less time. Some small commands were slower, including `head` on the medium file with reuse disabled. A few microseconds can make a large percentage difference.
+
+| Case | Reuse enabled | Change | Reuse disabled | Change |
+| --- | ---: | ---: | ---: | ---: |
+| `wc.large.file` | 125.7 → 105.1 | -16.4% | 213.2 → 107.7 | -49.5% |
+| `cut.large.file` | 140.4 → 106.8 | -24.0% | 376.8 → 234.3 | -37.8% |
+| `nl.large.file` | 165.1 → 108.7 | -34.2% | 1,026.4 → 1,043.3 | +1.7% |
+| `rg.changing.literal` | 40.5 → 31.4 | -22.6% | 43.3 → 23.6 | -45.5% |
+| `rg.changing.regex` | 80.5 → 62.7 | -22.1% | 87.2 → 62.4 | -28.5% |
+| `compiler.tree` | 2,846.9 → 2,460.5 | -13.6% | 2,838.0 → 2,271.4 | -20.0% |
+| `compiler.regex` | 3,809.2 → 3,671.6 | -3.6% | 4,070.7 → 2,986.9 | -26.6% |
+| `compiler.glob` | 557.2 → 511.1 | -8.3% | 515.0 → 541.1 | +5.1% |
+
+For another comparison, point the driver at a directory containing the earlier `aliases.zsh`, `builtins.zsh` and `build/modules/*.so`. Run `python3 -B benchmarks/revisions.py /path/to/previous --project ../squid-lang` after building the current modules.
+
 ## CPU cross-check
 
 System load varied during the wall-time run, which can exaggerate the benefit of avoiding a process launch. [The CPU check](cpu.py) uses child resource usage to measure combined user and system CPU time for the shell and its children. Each side pays for a fresh shell and module setup once per batch of 64 calls. The table shows medians of four batch averages per side, in microseconds per command, using the 59,872-byte file. It also includes a startup control and one small pipe.
 
 | Command | Stock CPU | Builtin CPU | Ratio |
 | --- | ---: | ---: | ---: |
-| External vs builtin `true` | 536.1 | 33.5 | 16.0× |
-| `head -n 40` | 551.9 | 41.7 | 13.2× |
-| `tail -n 40` | 556.0 | 44.8 | 12.4× |
-| `wc -l` | 739.4 | 46.8 | 15.8× |
-| `cat` | 568.9 | 46.4 | 12.2× |
-| `cut -c 1-80` | 601.5 | 46.1 | 13.1× |
-| `nl -ba` | 880.1 | 52.3 | 16.8× |
-| `rg` literal | 1403.1 | 49.7 | 28.2× |
-| `rg` alternation | 1480.5 | 47.1 | 31.4× |
-| `rg` regex | 1540.5 | 56.2 | 27.4× |
-| `print … \| head -n 40` | 739.1 | 271.9 | 2.7× |
+| External vs builtin `true` | 693.9 | 49.5 | 14.0× |
+| `head -n 40` | 764.0 | 63.0 | 12.1× |
+| `tail -n 40` | 770.0 | 49.7 | 15.5× |
+| `wc -l` | 847.0 | 45.6 | 18.6× |
+| `cat` | 543.1 | 41.9 | 13.0× |
+| `cut -c 1-80` | 569.8 | 41.7 | 13.7× |
+| `nl -ba` | 762.9 | 51.6 | 14.8× |
+| `rg` literal | 1493.2 | 59.1 | 25.2× |
+| `rg` alternation | 1394.5 | 44.1 | 31.7× |
+| `rg` regex | 1482.0 | 50.5 | 29.3× |
+| `print … \| head -n 40` | 828.2 | 300.8 | 2.8× |
 
 ## Search pipelines
 
@@ -51,10 +70,10 @@ The [pipeline check](pipelines.zsh) compares output for four ways to answer each
 
 | Query | Stock pipe | Builtin pipe | Stock single command | Builtin single command |
 | --- | ---: | ---: | ---: | ---: |
-| First 40 matches | 1317.2 | 403.7 | 1294.5 | 54.0 |
-| Count matches | 1392.3 | 383.0 | 1260.1 | 42.7 |
+| First 40 matches | 1434.2 | 415.2 | 1348.2 | 61.8 |
+| Count matches | 2047.1 | 545.5 | 1885.7 | 61.8 |
 
-Using builtins on both sides still requires zsh to fork a producer. Asking search for the result directly with `-m 40` or `-c` avoids the pipe. Compared with stock ripgrep using those same options the builtins were 24.0× and 29.5× faster. These substitutions assume one plain-text file with matches. They can change exit status, output for zero matches, and the scope of counts or limits on multiple files.
+Using builtins on both sides still requires zsh to fork a producer. Asking search for the result directly with `-m 40` or `-c` avoids the pipe. Compared with stock ripgrep using those same options the builtins were 21.8× and 30.5× faster. These substitutions assume one plain-text file with matches. They can change exit status, output for zero matches, and the scope of counts or limits on multiple files.
 
 ## Remaining limits
 

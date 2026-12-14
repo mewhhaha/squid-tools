@@ -84,19 +84,21 @@ Run `make test` and `make test-modules` with Python 3, zsh, rustfmt, GNU coreuti
 
 ## Benchmarks
 
-With the original names loaded in zsh, all seven tools beat stock across **69 of 69 workloads** in the [recorded run](benchmarks/SPEED.md). **48 of 69 reached 10×**, including all 30 small and medium file cases. These are ratios of median elapsed times measured with warm files and redirected output on a shared machine.
+With the original names loaded in zsh, all seven tools beat stock across **69 of 69 workloads** in the [recorded run](benchmarks/SPEED.md). **47 of 69 reached 10×**, including all 30 small and medium file cases. These are ratios of median elapsed times measured with warm files and redirected output on a shared machine.
 
 | Tool | Median speedup | Block cache disabled | Cases |
 | --- | ---: | ---: | ---: |
-| `rg` | 29.65× | 20.84× | 45 |
-| `head` | 14.08× | 17.75× | 4 |
-| `tail` | 12.41× | 14.30× | 4 |
-| `cat` | 17.80× | 21.13× | 4 |
-| `wc` | 14.35× | 10.95× | 4 |
-| `nl` | 18.48× | 6.43× | 4 |
-| `cut` | 14.03× | 8.02× | 4 |
+| `rg` | 23.96× | 22.37× | 45 |
+| `head` | 17.33× | 20.35× | 4 |
+| `tail` | 16.13× | 18.25× | 4 |
+| `cat` | 20.38× | 22.32× | 4 |
+| `wc` | 13.29× | 14.76× | 4 |
+| `nl` | 18.08× | 6.40× | 4 |
+| `cut` | 13.02× | 12.36× | 4 |
 
-Each tool's median gives equal weight to its cases. Disabling the block cache still yielded 69 wins and 43 cases above 10×. The two runs have independent stock timings, so differences include scheduling noise. Pipelines reached 2.7–3.8× and compiler-tree content searches reached 1.5–1.8×. Standalone executables won 50 of 69 cases and none reached 10×. Delegation is a separate control and can be slower than stock.
+Each tool's median gives equal weight to its cases. Disabling the block cache still yielded 69 wins and 44 cases above 10×. The two runs have independent stock timings, so differences include scheduling noise. Pipelines reached 2.75–3.95× and compiler-tree content searches reached 2.1–2.3×. Standalone executables won 51 of 69 cases and none reached 10×. Delegation is a separate control and can be slower than stock.
+
+In the [direct comparison with the previous build](benchmarks/README.md#previous-build), large-file `wc -l` took 49.5% less time and `cut` took 37.8% less with block reuse disabled. Across nine large-file `rg` cases, the median reduction was 29.7%. Small commands had mixed results.
 
 Run `make bench-modules` to produce `build/SPEED.md` and `build/speed.json`. The timer compares the installed originals with the seven named executables and the same names loaded as builtins. It also runs the builtins with block reuse disabled. `make bench` measures standalone executables. Neither benchmark reads command history.
 
@@ -110,4 +112,4 @@ The [study data](benchmarks/usage.json) counts each pipeline stage but assigns e
 
 ![Projected savings by tool for 60 kB files. The model estimates about 696,000 eligible calls across seven tools.](benchmarks/savings.svg)
 
-The [usage model](benchmarks/README.md#alias-model) projects **8m 08s of cumulative command time saved** before about 2s of module loading if loaded once per session. `rg` and `head` account for most of the estimate. The model applies [measured time differences](benchmarks/SPEED.md#estimated-seconds-saved-with-builtins) to sampled command forms across all calls, including untimed calls. The two graphs cover different populations. Overlapping commands, file sizes, query repetition and shell lifetimes affect how much sooner a session finishes.
+The [usage model](benchmarks/README.md#alias-model) projects **8m 30s of cumulative command time saved**. Loading the modules once per session costs about 3s in total, leaving **8m 27s**. `rg` and `head` account for most of the estimate. The model applies [measured time differences](benchmarks/SPEED.md#estimated-seconds-saved-with-builtins) to sampled command forms across all calls, including untimed calls. The two graphs cover different populations. Overlapping commands, file sizes, query repetition and shell lifetimes affect how much sooner a session finishes.

@@ -33,28 +33,28 @@
 <rect x="92.00" y="316" width="8.59" height="15" fill="#425f9f"/>
 <text x="498" y="330" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">8,447</text>
 <text x="527" y="32" text-anchor="start" font-size="17" font-weight="400" fill="#476167">Projected command time saved</text>
-<text x="527" y="70" text-anchor="start" font-size="31" font-weight="700" fill="#10786f">8m 08s</text>
+<text x="527" y="70" text-anchor="start" font-size="31" font-weight="700" fill="#10786f">8m 30s</text>
 <rect x="527.00" y="100" width="294.00" height="15" fill="#e5e6db"/>
 <rect x="527.00" y="100" width="294.00" height="15" fill="#10786f"/>
-<text x="933" y="114" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">3m 15s</text>
+<text x="933" y="114" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">3m 58s</text>
 <rect x="527.00" y="136" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="136" width="256.33" height="15" fill="#10786f"/>
-<text x="933" y="150" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">2m 50s</text>
+<rect x="527.00" y="136" width="161.14" height="15" fill="#10786f"/>
+<text x="933" y="150" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">2m 11s</text>
 <rect x="527.00" y="172" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="172" width="57.15" height="15" fill="#10786f"/>
-<text x="933" y="186" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">38s</text>
+<rect x="527.00" y="172" width="58.23" height="15" fill="#10786f"/>
+<text x="933" y="186" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">47s</text>
 <rect x="527.00" y="208" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="208" width="47.60" height="15" fill="#10786f"/>
-<text x="933" y="222" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">32s</text>
+<rect x="527.00" y="208" width="44.54" height="15" fill="#10786f"/>
+<text x="933" y="222" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">36s</text>
 <rect x="527.00" y="244" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="244" width="44.70" height="15" fill="#10786f"/>
-<text x="933" y="258" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">30s</text>
+<rect x="527.00" y="244" width="38.77" height="15" fill="#10786f"/>
+<text x="933" y="258" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">31s</text>
 <rect x="527.00" y="280" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="280" width="26.55" height="15" fill="#10786f"/>
-<text x="933" y="294" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">18s</text>
+<rect x="527.00" y="280" width="25.11" height="15" fill="#10786f"/>
+<text x="933" y="294" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">20s</text>
 <rect x="527.00" y="316" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="316" width="10.59" height="15" fill="#10786f"/>
+<rect x="527.00" y="316" width="8.10" height="15" fill="#10786f"/>
 <text x="933" y="330" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">7s</text>
 <path d="M23 350 H935" stroke="#cdd4ce"/>
-<text x="23" y="378" text-anchor="start" font-size="16" font-weight="400" fill="#476167">60 kB files, small pipes and serial calls. Loading the modules once per session costs another 2.0s.</text>
+<text x="23" y="378" text-anchor="start" font-size="16" font-weight="400" fill="#476167">60 kB files, small pipes and serial calls. Loading the modules once per session costs another 3.0s.</text>
 </g></svg>
