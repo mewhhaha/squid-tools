@@ -84,4 +84,20 @@ Run `make test` and `make test-modules` with Python 3, zsh, rustfmt, GNU coreuti
 
 ## Benchmarks
 
+With the original names loaded in zsh, all seven tools beat stock across **69 of 69 workloads** in the [recorded run](benchmarks/SPEED.md). **48 of 69 reached 10×**, including all 30 small and medium file cases. These are ratios of median elapsed times measured with warm files and redirected output on a shared machine.
+
+| Tool | Median speedup | Block cache disabled | Cases |
+| --- | ---: | ---: | ---: |
+| `rg` | 29.65× | 20.84× | 45 |
+| `head` | 14.08× | 17.75× | 4 |
+| `tail` | 12.41× | 14.30× | 4 |
+| `cat` | 17.80× | 21.13× | 4 |
+| `wc` | 14.35× | 10.95× | 4 |
+| `nl` | 18.48× | 6.43× | 4 |
+| `cut` | 14.03× | 8.02× | 4 |
+
+Each tool's median gives equal weight to its cases. Disabling the block cache still yielded 69 wins and 43 cases above 10×. The two runs have independent stock timings, so differences include scheduling noise. Pipelines reached 2.7–3.8× and compiler-tree content searches reached 1.5–1.8×. Standalone executables won 50 of 69 cases and none reached 10×. Delegation is a separate control and can be slower than stock.
+
+The [usage model](benchmarks/README.md#alias-model) projects about **8 minutes** of cumulative command time saved across 4,478 sessions with 60 kB files. That estimate depends on machine load, file sizes, query repetition and whether tools run in the same shell.
+
 Run `make bench-modules` to produce `build/SPEED.md` and `build/speed.json`. The timer compares the installed originals with the seven named executables and the same names loaded as builtins. It also runs the builtins with block reuse disabled. `make bench` measures standalone executables. Neither benchmark reads command history.

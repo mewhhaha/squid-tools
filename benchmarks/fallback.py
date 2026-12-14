@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     path = Path(directory) / "small.sq"
     path.write_bytes((HERE / "fixtures/source.sq").read_bytes())
     for i in range(10):
-        row = measure(f"fallback.{i}", "rg", ["-F", "left", path], 200, "guard")
+        row = measure(f"fallback.{i}", "rg", ["-C1", "left", path], 200, "fallback")
         pairs.extend(row["pairs_us"])
 
 (ROOT / "build/fallback.json").write_text(json.dumps({

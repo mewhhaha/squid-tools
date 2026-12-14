@@ -61,17 +61,17 @@ for tool in tools:
     totals = [x + y for x, y in zip(totals, values)]
     row(f"`{tool}`", f"{calls:,}", f"{switched:,.0f}", *map(signed, values))
 row("All seven", "", "", *map(signed, totals))
-print("\nOnly the `rg` row includes a measured shell guard and fallback. "
+print("\nThe `rg` row includes executable dispatch and a measured fallback. "
       "Other rows model direct path substitution for recognizable argument shapes, with zero cost assigned to unmatched calls. "
       "The combined scenario assumes serial execution. Pipeline stages can overlap.\n")
-print("## What the optional rg function would change\n")
+print("## Estimated savings from the rg executable\n")
 table("History", "Small", "Medium", "Large")
 for agent in usage:
     row(agent, *(signed(estimate(model("rg", size, [agent]))) for size in sizes))
 print()
 m = model("rg", "small", usage)
 fallback = m["rg.fallback"]
-print(f"The function would delegate about {fallback:,.0f} calls to stock ripgrep. "
+print(f"The model assigns fallback costs to about {fallback:,.0f} calls. "
       f"The model counts a fallback penalty but ignores any apparent speedup from calling the same binary "
       f"({signed(fallback * typical['rg.fallback'] / 1e6)} s total).\n")
 rng = random.Random(1837)
@@ -94,7 +94,7 @@ for size in sizes:
         timed(f"{size} {group}", [f"rg.{size}.{group}.{i}" for i in range(3)])
 for name, label in [("tree", "Recursive matches"), ("files", "File list with glob"),
                     ("count", "Recursive counts"), ("list", "Matching paths"),
-                    ("fallback", "Delegate -F to stock")]:
+                    ("fallback", "Delegate -C1 to stock")]:
     timed(label, ["rg." + name])
 print()
 table("Utility", "Stock", "Squid Tools", "Saved")
@@ -133,7 +133,7 @@ if len(sys.argv) > 2:
     print(f"\nThe selected file searches alone save an estimated {direct:.1f} seconds. "
           f"Using these three files for the alias model gives "
           f"{estimate(m):+.1f} seconds across the recorded history after delegation. "
-          "Directory searches are excluded because the function delegates them. "
+          "Directory searches are excluded from the usage model. "
           "[Project timings](project.json)")
 
 # Optionally render the middle scenario with a common, centered zero axis.
