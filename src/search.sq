@@ -1,0 +1,75 @@
+// The host supplies whole lines as a borrowed block. Each literal is a
+// one-byte length followed by its bytes. Return the starting offsets of
+// matching lines, grouped by literal. The host merges overlapping hits.
+import * as bytes from "std/bytes"
+import * as simd from "std/simd"
+
+func matches (input: &[U8]) -> (pos: U32) -> (word: &[U8]): Bool =>
+  if pos > input.length or word.length > input.length - pos:
+    return false
+  for i in 0..word.length:
+    if input[pos + i] != word[i]:
+      return false
+  return true
+
+// Check both ends of 16 possible starts at once. Only compare the
+// interior for surviving positions. Never load beyond the borrowed view.
+func find (input: &[U8]) -> (from: U32) -> (word: &[U8]): U32 =>
+  if word.length == 0 or word.length > input.length:
+    return input.length
+  let offset = word.length - 1
+  let first = simd.u8_splat word[0]
+  let last = simd.u8_splat word[offset]
+  let limit = input.length - offset
+  let at = from
+  for ever:
+    if at + 16 > limit:
+      break
+    let a = simd.u8_eq (simd.load_u8x16 at input) first
+    let b = simd.u8_eq (simd.load_u8x16 (at + offset) input) last
+    let mask = simd.u8_bitmask (simd.u8_and a b)
+    for ever:
+      if mask == 0:
+        break
+      let pos = at + bytes.first_mask_bit mask
+      if matches input pos word:
+        return pos
+      mask := self & (self - 1)
+    at := self + 16
+  for pos in at..limit:
+    if matches input pos word:
+      return pos
+  return input.length
+
+func scan (input: &[U8]) -> (word: &[U8]) -> (hits: own #[U32]): #[U32] =>
+  let at = 0u32
+  for ever:
+    let hit = find input at word
+    if hit >= input.length:
+      break
+    let line = hit
+    for ever:
+      if line <= at or input[line - 1] == 10:
+        break
+      line := self - 1
+    hits := self.push line
+    let $Just stop = bytes.index_of_byte_view 10u8 (hit + word.length) input.length input else:
+      break
+    at := stop + 1
+  return hits
+
+io search (parts: (#[U8], &[U8])): #[U32] =>
+  let (words, input) = parts
+  let hits: #[U32] = #[]
+  let i = 0u32
+  for ever:
+    if i >= words.length:
+      break
+    let n = words[i].to_u32
+    let begin = i + 1
+    let end = begin + n
+    if n == 0 or end < begin or end > words.length:
+      return @panic "invalid search literal"
+    hits := scan input (&words[begin..end]) self
+    i := end
+  return hits

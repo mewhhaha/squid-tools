@@ -39,7 +39,7 @@ static void usage(int status) {
           "  head [-n COUNT]     first lines (default 10)\n"
           "  tail [-n COUNT]     last lines (default 10)\n"
           "  nl   [-ba]          number nonempty lines, or all lines\n"
-          "  cut  -b N[-M]       select a byte or inclusive range per line\n"
+          "  cut  -b/-c N[-M]    select a byte or inclusive range per line\n"
           "With no file or with -, read standard input.\n",
           status ? stderr : stdout);
     exit(status);
@@ -187,9 +187,17 @@ int main(int argc, char **argv) {
         usage(2);
     if (lines)
         state[0] = 10;
+    // Historical coreutils spelling, e.g. head -40.
+    if (lines && argc > 1 && argv[1][0] == '-' && argv[1][1] >= '0' && argv[1][1] <= '9') {
+        char *end;
+        state[0] = decimal(argv[1] + 1, &end);
+        if (*end)
+            usage(2);
+        optind = 2;
+    }
     unsigned flags = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "+lwcn:b:")) != -1) {
+    while ((opt = getopt(argc, argv, is_cut ? "+b:c:" : "+lwcn:b:")) != -1) {
         char *end;
         if (is_wc && (opt == 'l' || opt == 'w' || opt == 'c')) {
             flags |= opt == 'l' ? 1 : opt == 'w' ? 2 : 4;
@@ -197,7 +205,7 @@ int main(int argc, char **argv) {
             state[0] = decimal(optarg, &end);
             if (*end)
                 usage(2);
-        } else if (is_cut && opt == 'b') {
+        } else if (is_cut && (opt == 'b' || opt == 'c')) {
             state[0] = state[1] = decimal(optarg, &end);
             if (*end == '-') {
                 end++;
@@ -212,6 +220,8 @@ int main(int argc, char **argv) {
     }
     if ((!is_cat && argc - optind > 1) || (is_cut && !state[0]))
         usage(2);
+    if (is_wc && flags == 1)
+        name = "line_count";
     uint8_t trap = 0;
     guest = wtime_aot_new(NULL, NULL, 0, &trap);
     if (!guest) {

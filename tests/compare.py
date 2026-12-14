@@ -41,7 +41,7 @@ samples = [
 commands = [
     "cat", "wc", "wc -l", "wc -w", "wc -c", "wc -cl",
     "head", "tail", "nl", "nl -ba", "cut -b1", "cut -b 3-",
-    "cut -b 2-4", "cut -b 32765-32772",
+    "head -3", "tail -3", "cut -c1-8", "cut -b 2-4", "cut -b 32765-32772",
     *(f"{name} -n {n}" for name in ("head", "tail") for n in (0, 1, 2, 100000)),
 ]
 with tempfile.TemporaryDirectory() as tmp:

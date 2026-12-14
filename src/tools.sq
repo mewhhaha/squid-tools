@@ -15,6 +15,12 @@ func header a -> b -> c -> d: #[U8] =>
 io cat (input: #[U8]): #[U8] =>
   return input
 
+io line_count (input: #[U8]): #[U8] =>
+  if input.length < start:
+    return @panic "short line count block"
+  let n = bytes.count_byte_view 10u8 (&input[start..])
+  return header (bytes.read_u64_le 0 input + n.to_u64) 0 0 0
+
 io wc (input: #[U8]): #[U8] =>
   let lines = bytes.read_u64_le 0 input
   let words = bytes.read_u64_le 8 input
