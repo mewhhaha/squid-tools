@@ -32,7 +32,7 @@ test: all
 	python3 tests/compare.py
 	cargo fmt --check
 	python3 tests/search.py
-	zsh -f tests/aliases.zsh
+	python3 tests/compat.py
 
 bench: all
 	python3 benchmarks/run.py
@@ -70,6 +70,9 @@ build/modules/sqsearch.so: src/zsh.c target/release/libsquid_rg.a $(ZSH_SRC)/zsh
 
 test-modules: modules
 	zsh -f tests/modules.zsh
+	zsh -f tests/reuse.zsh
+	zsh -f tests/aliases.zsh
+	python3 tests/compat.py --modules
 	SQUID_BUILTINS=1 python3 tests/compare.py
 	SQUID_BUILTINS=1 python3 tests/search.py
 

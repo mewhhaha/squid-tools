@@ -1,11 +1,20 @@
-# Use a marker binary to check dispatch independently of matching.
 set -eu
 source ./aliases.zsh
-[[ $(rg -n 'header|open_line' src/tools.sq) == "$(command rg -n 'header|open_line' src/tools.sq)" ]]
-SQUID_TOOLS_RG=/usr/bin/echo
-[[ $(rg -n needle src/tools.sq) == 'needle src/tools.sq' ]]
-[[ $(rg needle src/tools.sq) == 'needle src/tools.sq' ]]
-[[ $(rg --version) == ripgrep* ]]
-[[ $(rg -F header src/tools.sq) == "$(command rg -F header src/tools.sq)" ]]
-[[ $(rg -n header src | sort) == "$(command rg -n header src | sort)" ]]
-[[ $(RIPGREP_CONFIG_PATH=/dev/null rg header src/tools.sq) == "$(command rg header src/tools.sq)" ]]
+for tool in cat head tail cut nl wc rg; do
+    [[ $(whence -w "$tool") == "$tool: builtin" ]]
+done
+# Catch accidental benchmark delegation, including a genuine no-match.
+function _squid_tools_original { return 99 }
+for tool in cat head tail nl; do
+    "$tool" src/tools.sq >/dev/null
+done
+wc -l src/tools.sq >/dev/null
+LC_ALL=C cut -b1-80 src/tools.sq >/dev/null
+rg -n open_line src/tools.sq >/dev/null
+rg -n absent_identifier src/tools.sq >/dev/null && exit 1
+[[ $? == 1 ]]
+rg --files src >/dev/null
+rg --version >/dev/null && exit 1
+[[ $? == 99 ]]
+cat --help >/dev/null && exit 1
+[[ $? == 99 ]]

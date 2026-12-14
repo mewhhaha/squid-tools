@@ -11,18 +11,22 @@ expected=$5
 shift 5
 typeset -a bins elapsed
 bins=("$stock" "$candidate")
-if [[ $mode == guard ]]; then
-    source "$root/aliases.zsh"
-    bins[2]=rg
-elif [[ $mode == pipe ]]; then
+if [[ $mode == pipe ]]; then
     payload="$(< "$root/benchmarks/fixtures/source.sq")"
 fi
 if [[ -n ${SQ_BENCH_MODULE-} ]]; then
-    source "$root/builtins.zsh"
-    bins[2]=$candidate
-    bins+=("$SQ_BENCH_MODULE")
-    if [[ -n ${SQ_BENCH_BASE-} ]]; then
-        bins+=("$SQ_BENCH_BASE")
+    source "$root/aliases.zsh"
+    if [[ $mode != fallback ]]; then
+        # A speedup must come from Squid, never a delegated call.
+        function _squid_tools_original { return 99 }
+    fi
+    if [[ ${SQUID_TOOLS_CACHE-} == 0 ]]; then
+        bins=("$stock" "$SQ_BENCH_MODULE")
+    else
+        bins+=("$SQ_BENCH_MODULE")
+        if [[ -n ${SQ_BENCH_BASE-} ]]; then
+            bins+=("$SQ_BENCH_BASE")
+        fi
     fi
 fi
 original_pattern=${2-}

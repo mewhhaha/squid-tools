@@ -21,6 +21,7 @@ if args.rounds < 2:
     parser.error("--rounds must be at least 2")
 meta = metadata(args.rounds)
 meta["columns"] = ["stock", "executable", "builtin"]
+meta["uncached_columns"] = ["stock", "builtin"]
 files = {name: BIN / "modules" / name for name in ("sqcore.so", "sqsearch.so")}
 if args.baseline:
     meta["columns"].append("previous")
@@ -32,7 +33,6 @@ for name, path in files.items():
 load = """set -eu
 zmodload zsh/datetime
 typeset -F 9 start=$EPOCHREALTIME
-source ./builtins.zsh
 source ./aliases.zsh
 print $(( (EPOCHREALTIME - start) * 1000000 ))
 """

@@ -68,7 +68,9 @@ with tempfile.TemporaryDirectory() as tmp:
         p = subprocess.run(candidate("cat", path), stdout=dest, stderr=subprocess.PIPE, timeout=3)
         assert p.returncode == 1 and p.stderr
     for args in ("cut", "cut -b0", "cut -b2-1", "head -n -3", "wc -z", "tail -n x"):
-        p = subprocess.run(candidate(*args.split()), input=b"x",
+        # Test the raw Squid interface separately from GNU delegation.
+        raw = candidate(*args.split()) if os.environ.get("SQUID_BUILTINS") else [BIN / "squid-tools", *args.split()]
+        p = subprocess.run(raw, input=b"x",
                            capture_output=True, timeout=3)
         assert p.returncode == 2 and p.stderr, args
     if not os.environ.get("SQUID_BUILTINS"):

@@ -105,6 +105,7 @@ io nl (input: #[U8]): #[U8] =>
   let n = bytes.read_u64_le 0 input
   let all_lines = bytes.read_u64_le 8 input
   let open_line = bytes.read_u64_le 16 input
+  let outside_body = bytes.read_u64_le 24 input
   let out = header 0 all_lines 0 0
   out := bytes.reserve (input.length * 2) self
   let pos = start
@@ -118,7 +119,22 @@ io nl (input: #[U8]): #[U8] =>
     if open_line != 0:
       out := bytes.extend_view (&input[pos..end]) self
     else:
-      let blank = all_lines == 0 and input[pos] == 10
+      if input[pos] == 92:
+        let stop = if input[end - 1] == 10 then end - 1 else end
+        let len = stop - pos
+        if len == 2 or len == 4 or len == 6:
+          let delimiter = true
+          for i in pos..stop:
+            if i >= input.length or input[i] != (if (i - pos) % 2 == 0 then 92u8 else 58u8):
+              delimiter := false
+          if delimiter:
+            n := 0
+            digits := 0
+            outside_body := if len == 4 then 0 else 1
+            out := self.push 10u8
+            pos := end
+            continue
+      let blank = outside_body != 0 or (all_lines == 0 and input[pos] == 10)
       if not blank:
         n := self + 1
       if n >= 1000000 and not blank:
@@ -143,7 +159,8 @@ io nl (input: #[U8]): #[U8] =>
   if input.length == start and open_line != 0:
     out := self.push 10u8
   out := bytes.write_u64_le 0 n self
-  return bytes.write_u64_le 16 open_line out
+  out := bytes.write_u64_le 16 open_line self
+  return bytes.write_u64_le 24 outside_body out
 
 // When keeping a prefix, every complete line in the next "last"
 // bytes fits. Jump to the final LF in that window if we find one.

@@ -12,7 +12,6 @@ from run import BIN, HERE, TOOLS, env
 BATCH = 64
 script = """
 set -eu
-source ./builtins.zsh
 source ./aliases.zsh
 n=$1
 mode=$2
@@ -33,7 +32,7 @@ def cpu():
 
 def compare(tool, args, mode="file"):
     stock = shutil.which(tool)
-    builtin = tool if tool in ("true", "rg") else "sq-" + tool
+    builtin = tool
     samples = [[], []]
     for i in range(4):
         for j in (i % 2, 1 - i % 2):

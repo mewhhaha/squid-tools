@@ -4,39 +4,43 @@
 
 Small Unix text utilities and a recursive search tool built with [Squid](https://github.com/mewhhaha/squid-lang).
 
-## Try it
+## Use the same command names
 
-On Linux x86-64, use Make, Clang, Rust with Cargo (edition 2024) and [Squid 0.15.0](https://github.com/mewhhaha/squid-lang/releases) with a `wtime-aot` that supports `--backend c --cdylib`. If you have multiple versions, set `WTIME_AOT_BIN` to the desired executable. The build was tested with [Wtime at 2fe6f48](https://github.com/mewhhaha/wtime/tree/2fe6f4850de0eab6749ca071e729f93364f92e9d).
-
-```sh
-make
-printf 'crank\n\nknotted tube\ntwo-tooth saw\n' | build/tail -n 2 | build/nl
-```
-
-```text
-     1	knotted tube
-     2	two-tooth saw
-```
-
-The six core utilities share one executable. You can also run `build/squid-tools wc -l README.md`. Search has its own binary, `build/rg`. Nothing gets installed into your system path.
-
-## Run inside zsh
-
-For repeated commands, build the optional native modules and load them once in a **zsh 5.9.2** session. The seven prefixed commands leave your system tools alone.
+Load the optional native modules once in **zsh 5.9.2** on Linux x86-64. Keep GNU coreutils and ripgrep on your path.
 
 ```zsh
 make modules
-source ./builtins.zsh
-sq-head -n 40 src/tools.sq
-sq-tail -n 10 src/tools.sq
-sq-wc -l src/tools.sq
-sq-cat src/main.rs
-sq-nl -ba src/main.rs
-sq-cut -c 1-80 src/main.rs
-sq-rg -n 'header|open_line' src/tools.sq
+source ./aliases.zsh
+
+head -n 40 src/tools.sq
+tail -n 10 src/tools.sq
+wc -l src/tools.sq
+cat src/main.rs
+nl -ba src/main.rs
+cut -c 1-80 src/main.rs
+rg -n 'header|open_line' src/tools.sq > build/hits.txt
 ```
 
-This Linux build needs GNU Make 4.3+, curl, sha256sum, autoconf, awk and the zsh build prerequisites. It downloads the pinned zsh source archive, verifies its checksum and generates headers locally. To use matching headers you already generated, pass `ZSH_SRC=/path/to/zsh/Src` to Make. The modules use the native zsh ABI and run inside your shell. Start a new shell after rebuilding them. Run `make test-modules` to compare them against the originals and exercise repeated calls and error recovery in one shell.
+This enables seven zsh builtins for the current shell. Nothing is installed and no startup files are changed. Existing shell aliases and functions can still shadow a builtin. Use `whence -w rg` to check. To undo, start a new shell or run the following.
+
+```zsh
+zmodload -u sqsearch sqcore
+unfunction _squid_tools_original
+```
+
+### Compatibility
+
+The builtins and the seven named executables in `build/` accept the original command lines. Common forms run in Squid. Unsupported forms go to the installed original with the same argument list, environment and file descriptors. For example, `tail -f`, `cut -d : -f 1`, `wc -m`, `rg -C2`, help, version output and invalid flags use the original. This also preserves locale-sensitive behavior, ripgrep configuration and interactive search formatting. Delegation has a small cost and requires the originals to remain available.
+
+The [compatibility suite](tests/compat.py) checks stdout, stderr and status against the installed commands. It covers both C and UTF-8 locales, quoted paths, binary input, invalid expressions and missing files. Differences may remain across versions, filesystem races, signals or I/O errors. Unsorted directory results can arrive in a different order. The shell modules run in the current process, which changes process identity and job control.
+
+### Build requirements
+
+Use GNU Make 4.3+, Clang, Rust with Cargo (edition 2024) and [Squid 0.15.0](https://github.com/mewhhaha/squid-lang/releases) with a `wtime-aot` supporting `--backend c --cdylib`. Set `WTIME_AOT_BIN` to select an executable. The build was tested with [Wtime at 2fe6f48](https://github.com/mewhhaha/wtime/tree/2fe6f4850de0eab6749ca071e729f93364f92e9d).
+
+The zsh modules also require curl, sha256sum, autoconf, awk and the zsh build prerequisites. Make downloads the pinned zsh source archive, verifies its checksum and generates headers locally. To use your own matching generated headers, pass `ZSH_SRC=/path/to/zsh/Src` to Make. Use a new shell after rebuilding.
+
+For standalone executables run `make`, then use `build/head`, `build/rg` and so on. The multicall development interface (`build/squid-tools wc -l README.md`) and the prefixed commands loaded by `source ./builtins.zsh` expose the smaller Squid implementations directly. Use the original names for automatic fallback.
 
 ## Search
 
@@ -47,15 +51,15 @@ build/rg --files --sort path src
 printf 'ink\nINK\n' | build/rg -ic ink
 ```
 
-Search reads a pipe, an explicit file or a directory tree. With no paths or redirected input, it searches the current directory. Use `build/rg --help` for the supported flags. Exit codes follow ripgrep, with 0 for matches, 1 for no matches and 2 for errors.
+Search reads a pipe, an explicit file or a directory tree. With no paths or redirected input, it searches the current directory. Use `rg --help` for the complete CLI or `sq-rg --help` for the native subset. Exit codes follow ripgrep, with 0 for matches, 1 for no matches and 2 for errors.
 
 [Squid's SIMD scanner](src/search.sq) handles case-sensitive literals and up to eight literal alternatives of 1–255 bytes apiece. It checks possible starts and ends 16 positions at a time, verifies candidates and skips the rest of each matching line. The [Rust host](src/rg.rs) lends input blocks to Squid, merges duplicate lines and formats the output. It uses the Rust `regex` crate for other patterns and `ignore` for directory traversal, globs and ignore files.
 
 After scanning 128 KiB, the host looks for required regex prefixes. When every possible match starts with one of up to four suitable prefixes, Squid filters the lines and Rust verifies each candidate against the full regex. Small searches skip the extra setup.
 
-This is a single-threaded subset for plain text and redirected output. Use stock ripgrep for context lines, terminal styling, PCRE2, multiline search, configuration files and encoding detection. Squid Tools stops at a block containing NUL unless you pass `-a`. Binary diagnostics and directory ordering may differ from ripgrep.
+Native search is single-threaded. The public interface uses stock ripgrep for standard input, terminal output, multiple explicit paths, PCRE2, configuration files and other unsupported options. When a search may need to fall back, the host stages up to 4 MiB of output. Binary or encoded input, a walk error or output exceeding that limit can trigger delegation before anything is printed.
 
-## What's in the workshop
+## Native operations
 
 | Command | Supported operations |
 | --- | --- |
@@ -66,46 +70,18 @@ This is a single-threaded subset for plain text and redirected output. Use stock
 | `nl [-ba]` | Number nonempty lines, or all lines with `-ba`. |
 | `cut -b N[-M]` | Select a one-based byte position or range on each line. Use `-b 3-` for the third byte onward. `-c` also counts bytes. |
 
-Omit the filename or use `-` for standard input. Only `cat` takes multiple files. These commands cover a subset of GNU coreutils. They work on bytes, use LF line endings and follow C-locale word counting. `nl` treats the input as a single body without page directives.
+The prefixed core commands use byte-oriented C-locale semantics. The public commands use the original tool when semantics may differ. For example, UTF-8 `cut -c` handles verified ASCII files up to 2 MiB locally and delegates streams, larger files and non-ASCII text. GNU `nl` page markers work even across block boundaries.
 
 ## How it works
 
 [Squid](src/tools.sq) handles line boundaries, counting, numbering and byte selection. A [C host](src/host.c) parses arguments, opens files and passes 32 KiB blocks through Squid ABI 8. Four 64-bit values carry state between calls, so words and lines can span blocks. `tail` scans regular files backwards and spools pipes to a temporary file only when the first block fills. Linux can move unchanged file data directly through `sendfile`. Squid uses SIMD to find line boundaries, copies contiguous ranges for `cut` and packs six-column line numbers for `nl`.
 
-The [zsh modules](src/zsh.c) call the same hosts as the executables. They avoid starting a process for each invocation. The core module reuses a Squid instance. Search retains the last compiled query with its matching flags. Each invocation reads current input, opens files again and starts a fresh directory walk when needed. No file contents or command results are cached.
+The [zsh modules](src/zsh.c) avoid launching a process per invocation. The host reopens inputs and rebuilds directory walks. For repeated regular-file calls to `nl`, `cut`, `wc -l` and `rg`, the shell can reuse individual block results only after comparing the actual bytes and relevant incoming state. Search retains one compiled query. A changed pattern, format or incoming line number invalidates affected results.
 
-Run `make test` with Python 3, zsh, rustfmt, GNU coreutils and stock ripgrep on your path. The [search comparisons](tests/search.py) cover files, pipes, long lines, ignore rules, exit codes and multiple paths. The [comparison suite](tests/compare.py) checks stdout byte for byte using both pipes and files, including binary input, long lines and missing final newlines. It also checks usage errors, reading from the output file and early exit from an open pipe.
+**Data retention** is limited to about 6 MiB of core block data plus 4 MiB of search blocks, including input and output fragments, in shell memory. Pipes are never memoized. To prevent file block retention, run `export SQUID_TOOLS_CACHE=0` before using the tools. Use a fresh shell to discard prior process memory. [Edit checks](tests/reuse.zsh) cover same-size rewrites with restored timestamps, changed flags and fallback after a partial scan.
 
-## Benchmarks and optional zsh routing
+Run `make test` and `make test-modules` with Python 3, zsh, rustfmt, GNU coreutils and stock ripgrep on your path. The [core tests](tests/compare.py) include binary data and long lines. The [search tests](tests/search.py) cover pipes, ignores, directory walks, exit codes and multiple paths.
 
-The zsh builtins beat GNU coreutils and ripgrep by **10× or more in 46 of 69 cases** on a busy 16-thread machine. All 15 small-file cases and 14 of 15 medium-file cases cleared that threshold. The standalone executables reached it in zero cases. [Full results](benchmarks/SPEED.md) · [Method and CPU check](benchmarks/README.md) · [Raw timings](benchmarks/speed.json)
+## Benchmarks
 
-| Command | 3.7 kB file | 60 kB file | 1.92 MB file |
-| --- | ---: | ---: | ---: |
-| `head -n 40` | 25.4× | 16.4× | 12.6× |
-| `tail -n 40` | 24.1× | 17.9× | 13.0× |
-| `cat` | 37.0× | 30.7× | 16.4× |
-| `wc -l` | 32.4× | 20.6× | 3.8× |
-| `cut -c 1-80` | 23.2× | 11.3× | 14.0× |
-| `nl -ba` | 19.3× | 8.9× | 8.0× |
-| `rg -n` across nine queries | 17.2–27.4× | 12.0–22.2× | 1.9–4.2× |
-
-The table shows stock median wall time divided by builtin median, with files in the OS cache and output redirected to `/dev/null`. It includes the optional search function for `rg`. Two alternating-query tests cleared 10× too. The shell still starts a producer for pipelines, which reached 2.4–3.6×. Recursive content searches reached 1.5–4.0×. Machine load makes process startup expensive, so expect different results on an idle machine.
-
-**Estimated savings** across the recorded command mix with 60 kB files were about **29 minutes** for compatible calls to all seven tools, including about **4.7 minutes** for the guarded `rg` function alone. This assumes direct use of the prefixed core tools for supported arguments in long-lived shells. Loading the modules and function once per session would cost about 3 seconds across all sessions. The estimates sum command time, and overlapping work can reduce actual waiting time.
-
-Run `make bench-modules` to compare stock commands, fresh executables and builtins. The report goes to `build/SPEED.md`. Run `make bench` for the standalone comparison. Both use aggregate counts from 4,478 sessions and leave your local command history alone.
-
-To try the single-file search shortcut in the current zsh session, keep stock ripgrep on your path and run the following from this checkout.
-
-```zsh
-source ./aliases.zsh
-rg -n 'header|open_line' src/tools.sq > build/hits.txt
-unfunction rg
-```
-
-The function selects Squid Tools for `rg [-n] PATTERN FILE` with redirected output, a recognized source or text extension, and no ripgrep configuration. With the modules loaded it calls `sq-rg`. Otherwise it starts `build/rg`. It assumes plain text. Other calls go to `command rg`. This leaves interactive terminal output, directory searches and unsupported options with stock ripgrep. Avoid putting the whole build directory first on your path.
-
-### Avoiding a pipeline
-
-For one matching plain-text file, use `sq-rg -n -m 40 PATTERN FILE` for the first 40 matching lines or `sq-rg -c PATTERN FILE` to count them. These ran **29.4×** and **23.1×** faster than stock `rg | head -n 40` and `rg | wc -l` in a [separate comparison](benchmarks/README.md#search-pipelines). Check exit codes when scripting. With no matches, search returns 1 and `-c` omits the zero. With multiple files, limits and counts apply per file.
+Run `make bench-modules` to produce `build/SPEED.md` and `build/speed.json`. The timer compares the installed originals with the seven named executables and the same names loaded as builtins. It also runs the builtins with block reuse disabled. `make bench` measures standalone executables. Neither benchmark reads command history.

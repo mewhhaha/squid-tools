@@ -45,14 +45,13 @@ def measure(key, tool, args, rounds, mode="direct", unordered=False, *,
     commands = [[binary]]
     timing_env = env.copy()
     if modules:
-        name = "rg" if mode == "guard" else "sq-" + tool
+        name = tool
         timing_env["SQ_BENCH_MODULE"] = name
-        commands.append([*shell, 'source ./builtins.zsh && source ./aliases.zsh && "$@"', "bench", name])
+        timing_env["SQUID_TOOLS_CACHE"] = "1"
+        commands.append([*shell, 'source ./aliases.zsh && "$@"', "bench", name])
         if baseline:
             commands.append([baseline / tool])
             timing_env["SQ_BENCH_BASE"] = str(baseline / tool)
-    elif mode == "guard":
-        commands.append([*shell, 'source ./aliases.zsh && rg "$@"', "bench"])
     stock = check([ref], args)
     for cmd in commands:
         assert stock == check(cmd, args), f"output mismatch in {key}, {cmd}"
@@ -63,16 +62,22 @@ def measure(key, tool, args, rounds, mode="direct", unordered=False, *,
         assert other[0] == stock[0]
         for cmd in commands:
             assert other == check(cmd, alt_args), f"alternate mismatch in {key}, {cmd}"
-    output = subprocess.check_output(
-        ["zsh", "-f", HERE / "time.zsh", mode, str(rounds), ref, binary, str(stock[0]), *args],
-        env=timing_env, text=True, timeout=180)
-    pairs = [list(map(float, s.split())) for s in output.splitlines()]
-    assert len(pairs) == rounds
+    def time_case(environment):
+        output = subprocess.check_output(
+            ["zsh", "-f", HERE / "time.zsh", mode, str(rounds), ref, binary, str(stock[0]), *args],
+            env=environment, text=True, timeout=180)
+        rows = [list(map(float, s.split())) for s in output.splitlines()]
+        assert len(rows) == rounds
+        return rows
+
+    pairs = time_case(timing_env)
     if modules:
         med = [statistics.median(c) for c in zip(*pairs)]
         assert len(med) == (4 if baseline else 3)
         print(f"{key:32} " + " ".join(f"{m:8.1f}" for m in med) + f" {med[0]/med[2]:6.1f}×", flush=True)
-        return {"mode": mode, "samples_us": pairs}
+        uncached = time_case(dict(timing_env, SQUID_TOOLS_CACHE="0"))
+        assert all(len(row) == 2 for row in uncached)
+        return {"mode": mode, "samples_us": pairs, "uncached_us": uncached}
     left, right = (statistics.median(c) for c in zip(*pairs))
     delta = statistics.median(a - b for a, b in pairs)
     print(f"{key:32} {left:8.1f} {right:8.1f} {delta:+9.1f}", flush=True)
@@ -96,8 +101,8 @@ def run(rounds, work, measure=measure):
     for tool, args in TOOLS.items():
         rows[f"{tool}.small.pipe"] = measure(f"{tool}.small.pipe", tool, args, rounds, "pipe")
     # Include the real wrapper cost of delegating a non-selected option.
-    rows["rg.fallback"] = measure("rg.fallback", "rg", ["-F", "left", work / "small.sq"],
-                                  rounds * 3, "guard")
+    rows["rg.fallback"] = measure("rg.fallback", "rg", ["-C1", "left", work / "small.sq"],
+                                  rounds * 3, "fallback")
     tree = work / "tree"
     tree.mkdir()
     for i in range(256):

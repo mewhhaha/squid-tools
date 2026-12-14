@@ -6,7 +6,7 @@ use regex::bytes::{Regex, RegexBuilder};
 use std::cell::RefCell;
 use std::ffi::{CStr, OsString, c_char};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
@@ -270,11 +270,89 @@ impl Matcher {
     }
 }
 
+// The compatibility entry point can decline a search until its first
+// write. Bound staging even for recursive searches with dense matches.
+pub const DELEGATE: u8 = 125;
+const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+
+enum Output<'a> {
+    Direct(io::BufWriter<io::StdoutLock<'a>>),
+    Staged(Vec<u8>),
+}
+
+impl Write for Output<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Direct(w) => w.write(data),
+            Self::Staged(v) if data.len() <= OUTPUT_LIMIT - v.len() => v.write(data),
+            Self::Staged(_) => Err(invalid("output exceeds staging limit")),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Direct(w) => w.flush(),
+            Self::Staged(_) => Ok(()),
+        }
+    }
+}
+
+// Whole-line blocks can be reused after edits. Never trust paths or
+// timestamps. Verify the input and the incoming line number, and keep
+// filenames out of cached data. Counts and lists add labels afterwards.
+#[derive(Default)]
+struct Index {
+    blocks: Vec<Block>,
+    size: usize,
+}
+
+#[derive(Default)]
+struct Block {
+    bytes: Box<[u8]>,
+    output: Box<[u8]>,
+    first_line: usize,
+    next_line: usize,
+    count: usize,
+}
+
+impl Index {
+    fn store(
+        &mut self,
+        i: usize,
+        data: &[u8],
+        output: &[u8],
+        first_line: usize,
+        next_line: usize,
+        count: usize,
+    ) {
+        if i >= 1024 || data.len() > 32768 {
+            return;
+        }
+        if self.blocks.len() <= i {
+            self.blocks.resize_with(i + 1, Block::default);
+        }
+        let block = &mut self.blocks[i];
+        let size = self.size - block.bytes.len() - block.output.len() + data.len() + output.len();
+        if size <= 4 * 1024 * 1024 {
+            self.size = size;
+            *block = Block {
+                bytes: data.into(),
+                output: output.into(),
+                first_line,
+                next_line,
+                count,
+            };
+        }
+    }
+}
+
 struct Search<'a> {
     opt: &'a Options,
     matcher: Matcher,
-    out: io::BufWriter<io::StdoutLock<'a>>,
+    out: Output<'a>,
     hits: Vec<usize>,
+    index: Option<Index>,
+    next_block: usize,
     prefix: bool,
 }
 
@@ -315,15 +393,48 @@ impl Search<'_> {
             } else {
                 &buf[..used]
             };
+            if first
+                && matches!(self.out, Output::Staged(_))
+                && (block.starts_with(b"\xfe\xff") || block.starts_with(b"\xff\xfe"))
+            {
+                return Err(invalid("encoded input"));
+            }
             let block = if first {
                 block.strip_prefix(b"\xef\xbb\xbf").unwrap_or(block)
             } else {
                 block
             };
             first = false;
-            if !o.text && memchr(0, block).is_some() {
-                break;
-            }
+            let block_id = self.next_block;
+            self.next_block += 1;
+            let (before, first_line) = (count, line);
+            let start_out = match &mut self.out {
+                Output::Staged(out) => {
+                    if let Some(old) = self.index.as_ref().and_then(|idx| idx.blocks.get(block_id))
+                        && old.first_line == line
+                        && &*old.bytes == block
+                    {
+                        if old.output.len() > OUTPUT_LIMIT - out.len() {
+                            return Err(invalid("output exceeds staging limit"));
+                        }
+                        out.extend_from_slice(&old.output);
+                        count += old.count;
+                        line = old.next_line;
+                        input.consume(used);
+                        continue;
+                    }
+                    if memchr(0, block).is_some() {
+                        return Err(invalid("binary input"));
+                    }
+                    out.len()
+                }
+                Output::Direct(_) => {
+                    if !o.text && memchr(0, block).is_some() {
+                        break;
+                    }
+                    0
+                }
+            };
             if !block.is_empty() {
                 self.matcher.scan(block, &mut self.hits)?;
             } else {
@@ -353,6 +464,16 @@ impl Search<'_> {
             }
             if o.numbers {
                 line += memchr_iter(b'\n', &block[cursor..]).count();
+            }
+            if let (Some(index), Output::Staged(data)) = (&mut self.index, &self.out) {
+                index.store(
+                    block_id,
+                    block,
+                    &data[start_out..],
+                    first_line,
+                    line,
+                    count - before,
+                );
             }
             input.consume(used);
         }
@@ -385,39 +506,42 @@ impl Search<'_> {
     }
 }
 
-// Reuse only the last compiled query. Every call opens and reads the
+// Retain the last compiled query and its bounded index. Every call opens and reads the
 // current files, rebuilds the walk and starts with new counters.
 struct Query {
     pattern: Option<String>,
     fixed: bool,
     insensitive: bool,
+    format: (bool, bool, bool, bool),
     matcher: Matcher,
+    index: Option<Index>,
 }
 thread_local! {
     static LAST: RefCell<Option<Query>> = const { RefCell::new(None) };
 }
 
-fn take_matcher(o: &Options) -> io::Result<Matcher> {
+fn take_matcher(o: &Options, reuse: bool) -> io::Result<(Matcher, Option<Index>)> {
     if o.files {
-        return Ok(Matcher::Files);
+        return Ok((Matcher::Files, None));
     }
     if let Some(q) = LAST.take()
         && q.pattern == o.pattern
         && q.fixed == o.fixed
         && q.insensitive == o.insensitive
     {
-        return Ok(q.matcher);
+        let index = reuse.then(|| {
+            if q.format == (o.numbers, o.quiet, o.count, o.list) {
+                q.index.unwrap_or_default()
+            } else {
+                Index::default()
+            }
+        });
+        return Ok((q.matcher, index));
     }
-    Matcher::new(o)
+    Ok((Matcher::new(o)?, reuse.then(Index::default)))
 }
 
-fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
-    let Some(o) = options(args)? else {
-        return Ok(0);
-    };
-    if o.limit == Some(0) {
-        return Ok(1);
-    }
+fn run(o: Options, compatible: bool, reuse: bool) -> io::Result<u8> {
     let implicit = o.paths.is_empty();
     let mut paths = o.paths.clone();
     if implicit {
@@ -425,13 +549,56 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
             .is_ok_and(|m| m.is_file() || m.file_type().is_fifo() || m.file_type().is_socket());
         paths.push(if !o.files && stdin { "-" } else { "." }.into());
     }
-    let single = paths.len() == 1 && (paths[0] == Path::new("-") || paths[0].is_file());
+    let single = if compatible {
+        // Never start reading a stream we might have to give back. Let
+        // ripgrep diagnose escaped newlines and NULs in every spelling.
+        if paths.len() != 1
+            || paths[0] == Path::new("-")
+            || o.limit == Some(0)
+            || [o.files, o.list, o.count, o.quiet]
+                .into_iter()
+                .filter(|v| *v)
+                .count()
+                > 1
+            || (!o.fixed
+                && o.pattern.as_deref().is_some_and(|p| {
+                    ["(?", "\\n", "\\x", "\\u", "\\U"]
+                        .iter()
+                        .any(|escape| p.contains(escape))
+                }))
+        {
+            return Ok(DELEGATE);
+        }
+        let info = paths[0].metadata()?;
+        if !(info.is_file() || info.is_dir())
+            || (info.is_file() && (!o.globs.is_empty() || o.files))
+        {
+            return Ok(DELEGATE);
+        }
+        info.is_file()
+    } else {
+        paths.len() == 1 && (paths[0] == Path::new("-") || paths[0].is_file())
+    };
+    if o.limit == Some(0) {
+        return Ok(1);
+    }
+    let prefix = o.filenames.unwrap_or(!single);
+    // A match limit depends on previous blocks. Prefixed output depends
+    // on the path. Don't cache either as a pure block transformation.
+    let reuse = reuse && o.limit.is_none() && (!prefix || o.count || o.list || o.quiet);
+    let (matcher, index) = take_matcher(&o, reuse)?;
     let mut search = Search {
         opt: &o,
-        matcher: take_matcher(&o)?,
-        out: io::BufWriter::new(io::stdout().lock()),
+        matcher,
+        index,
+        out: if compatible {
+            Output::Staged(Vec::new())
+        } else {
+            Output::Direct(io::BufWriter::new(io::stdout().lock()))
+        },
         hits: vec![],
-        prefix: o.filenames.unwrap_or(!single),
+        next_block: 0,
+        prefix,
     };
     let mut globs = OverrideBuilder::new(".");
     for glob in &o.globs {
@@ -458,12 +625,16 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
         for entry in walk.build() {
             let entry = match entry {
                 Ok(e) => e,
+                Err(_) if compatible => return Ok(DELEGATE),
                 Err(e) => {
                     eprintln!("rg: {e}");
                     failed = true;
                     continue;
                 }
             };
+            if compatible && entry.error().is_some() {
+                return Ok(DELEGATE);
+            }
             if !entry.is_stdin() && !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
             }
@@ -483,6 +654,7 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
                     }
                 }
                 Ok(false) => (),
+                Err(_) if compatible => return Ok(DELEGATE),
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Err(e),
                 Err(e) => {
                     eprintln!("rg: {}: {e}", path.display());
@@ -492,12 +664,24 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
         }
     }
     search.out.flush()?;
+    if let Output::Staged(data) = search.out {
+        // Never retry after output starts, including on short writes.
+        if let Err(e) = io::stdout().lock().write_all(&data) {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(0);
+            }
+            let _ = writeln!(io::stderr(), "rg: {e}");
+            return Ok(2);
+        }
+    }
     if !failed && !o.files {
         LAST.set(Some(Query {
             pattern: o.pattern.clone(),
             fixed: o.fixed,
             insensitive: o.insensitive,
+            format: (o.numbers, o.quiet, o.count, o.list),
             matcher: search.matcher,
+            index: search.index,
         }));
     }
     Ok(if failed {
@@ -509,8 +693,26 @@ fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
     })
 }
 
-pub fn execute(args: impl Iterator<Item = OsString>) -> u8 {
-    match run(args) {
+pub fn execute(args: impl Iterator<Item = OsString>, compatible: bool, resident: bool) -> u8 {
+    let args: Vec<_> = args.collect();
+    if compatible
+        && (io::stdout().is_terminal()
+            || std::env::var_os("RIPGREP_CONFIG_PATH").is_some_and(|s| !s.is_empty())
+            || args.iter().any(|a| a == "--help"))
+    {
+        return DELEGATE;
+    }
+    let result = options(args.into_iter()).and_then(|o| match o {
+        None => Ok(0),
+        Some(o) => {
+            let reuse = resident
+                && compatible
+                && std::env::var_os("SQUID_TOOLS_CACHE").is_none_or(|v| v != "0");
+            run(o, compatible, reuse)
+        }
+    });
+    match result {
+        Err(_) if compatible => DELEGATE,
         Ok(code) => code,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(e) => {
@@ -525,13 +727,19 @@ pub fn execute(args: impl Iterator<Item = OsString>) -> u8 {
 /// # Safety
 /// The caller supplies argc live pointers to NUL-terminated strings for this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn squid_search(argc: i32, argv: *const *const c_char) -> i32 {
+pub unsafe extern "C" fn squid_search(
+    argc: i32,
+    argv: *const *const c_char,
+    compatible: i32,
+) -> i32 {
     std::panic::catch_unwind(|| {
         let args = unsafe { std::slice::from_raw_parts(argv, argc as usize) };
         execute(
             args.iter()
                 .skip(1)
                 .map(|p| OsString::from_vec(unsafe { CStr::from_ptr(*p) }.to_bytes().to_vec())),
+            compatible != 0,
+            true,
         ) as i32
     })
     .unwrap_or(2)

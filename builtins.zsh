@@ -1,5 +1,4 @@
-# Load prefixed commands in this shell only, without modifying module_path
-# for other modules. The optional alias file can use these when loaded.
+# Load only prefixed commands here. aliases.zsh opts in to the stock names.
 () {
     emulate -L zsh
     local -a module_path=("$1" $module_path)
@@ -7,5 +6,5 @@
         print -u2 'Squid Tools requires zsh 5.9.2 and make modules'
         return 1
     fi
-    zmodload sqcore && zmodload sqsearch
+    zmodload -F sqcore b:sq-{cat,head,tail,cut,nl,wc} && zmodload -F sqsearch b:sq-rg
 } "${${(%):-%x}:A:h}/build/modules"

@@ -4,12 +4,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -34,6 +36,22 @@ static uint8_t buf[BLOCK];
 static jmp_buf abort_command;
 static int opened;
 static FILE *spool;
+static uint8_t *snapshot;
+
+// 125 is private to the shell adapter. Delegate only before consuming
+// stdin or emitting anything. A standalone command execs the original.
+enum { DELEGATE = 125 };
+static int compatible;
+static _Noreturn void delegate(void) { longjmp(abort_command, DELEGATE); }
+
+static const char *ctype_locale(void) {
+    const char *s = getenv("LC_ALL");
+    if (!s || !*s)
+        s = getenv("LC_CTYPE");
+    if (!s || !*s)
+        s = getenv("LANG");
+    return s && *s ? s : "C";
+}
 
 static _Noreturn void fail(const char *what) {
     dprintf(STDERR_FILENO, "%s: %s\n", what, strerror(errno));
@@ -41,6 +59,8 @@ static _Noreturn void fail(const char *what) {
 }
 
 static _Noreturn void usage(int status) {
+    if (compatible)
+        delegate();
     dprintf(status ? STDERR_FILENO : STDOUT_FILENO,
             "Usage: squid-tools COMMAND [OPTIONS] [FILE]\n"
             "  cat  [FILE ...]     concatenate files\n"
@@ -96,9 +116,51 @@ static uint8_t *memory(uint64_t offset, size_t length) {
     return base + offset;
 }
 
+// A block transform is pure given the operation, four state words and
+// the input bytes. Keep a bounded, positional set of recent transforms
+// in the shell. Always reread the file, including after a same-size edit.
+// This deliberately uses no inode/timestamp shortcut and never caches pipes.
+#ifdef SQUID_MODULE
+enum { SLOTS = 64 };
+struct Transform {
+    const char *name;
+    uint64_t before[4], after[4];
+    size_t input_len, output_len;
+    uint8_t input[BLOCK], output[2 * BLOCK];
+};
+static struct Transform *recent[SLOTS];
+static size_t slot;
+
+static void clear_transforms(void) {
+    for (int i = 0; i < SLOTS; ++i) {
+        free(recent[i]);
+        recent[i] = NULL;
+    }
+}
+#endif
+
 // Each array has a four-byte length followed by the header and payload.
 // Guest calls can move memory, so reacquire the pointer after every call.
 static void process(const char *name, size_t n) {
+#ifdef SQUID_MODULE
+    struct Transform *entry = NULL;
+    if (slot < SLOTS && n) {
+        struct Transform **place = &recent[slot++];
+        if (!*place)
+            *place = calloc(1, sizeof **place);
+        entry = *place;
+        if (entry && entry->name && entry->input_len == n && !strcmp(entry->name, name) &&
+            !memcmp(entry->before, state, sizeof state) && !memcmp(entry->input, buf, n)) {
+            memcpy(state, entry->after, sizeof state);
+            write_all(STDOUT_FILENO, entry->output, entry->output_len);
+            return;
+        }
+        if (entry) {
+            entry->name = NULL;
+            memcpy(entry->before, state, sizeof state);
+        }
+    }
+#endif
     uint32_t len = sizeof state + n;
     uint64_t ptr = call("squid:allocate", (len + 7u) & ~3u);
     uint8_t *in = memory(ptr, 4 + len);
@@ -114,8 +176,42 @@ static void process(const char *name, size_t n) {
     uint8_t *out = memory(ptr + 4, len);
     memcpy(state, out, sizeof state);
     write_all(STDOUT_FILENO, out + sizeof state, len - sizeof state);
+#ifdef SQUID_MODULE
+    if (entry && len - sizeof state <= sizeof entry->output) {
+        entry->input_len = n;
+        entry->output_len = len - sizeof state;
+        memcpy(entry->input, buf, n);
+        memcpy(entry->output, out + sizeof state, entry->output_len);
+        memcpy(entry->after, state, sizeof state);
+        // Only the three static operation names below outlive argv.
+        entry->name = !strcmp(name, "nl") ? "nl" : !strcmp(name, "cut") ? "cut" : "line_count";
+    }
+#endif
     call("squid:finish_invocation", 0);
     call("squid:reset", 0);
+}
+
+// In a UTF-8 locale GNU cut -c counts characters. The byte fast path
+// is valid for ASCII only. Inspect exactly the data we'll process, and
+// leave streams and larger files to the locale-aware original.
+static void ascii_cut(int fd, off_t size) {
+    if (size <= 0 || size > 2 * 1024 * 1024)
+        delegate();
+    size_t len = (size_t)size;
+    snapshot = malloc(len + 1);
+    if (!snapshot || pread(fd, snapshot, len + 1, 0) != size)
+        delegate();
+    unsigned char high = 0;
+    for (size_t i = 0; i < len; ++i)
+        high |= snapshot[i];
+    if (high & 0x80)
+        delegate();
+    for (size_t at = 0; at < len; at += BLOCK) {
+        size_t n = len - at < BLOCK ? len - at : BLOCK;
+        memcpy(buf, snapshot + at, n);
+        process("cut", n);
+    }
+    process("cut", 0);
 }
 
 static void stream(int fd, const char *name) {
@@ -130,10 +226,28 @@ static void stream(int fd, const char *name) {
                 break;
         }
     }
+    size_t held = 0;
     for (;;) {
-        size_t n = read_block(fd, buf, BLOCK);
+        size_t got = read_block(fd, buf + held, BLOCK - held);
+        size_t n = held + got;
+        held = 0;
+        // A GNU nl section delimiter can be split across reads. Hold
+        // only a possible delimiter at the beginning of a record.
+        if (got && !strcmp(name, "nl") && buf[n - 1] != '\n') {
+            size_t at = n;
+            while (at && n - at < 7 && buf[at - 1] != '\n')
+                --at;
+            if (n - at <= 6 && (at || !state[2]) && buf[at] == '\\') {
+                held = n - at;
+                n = at;
+                if (!n)
+                    continue;
+            }
+        }
         if (n || !strcmp(name, "nl") || !strcmp(name, "cut"))
             process(name, n);
+        if (held)
+            memmove(buf, buf + n, held);
         if (!n || (!strcmp(name, "head") && !state[0]))
             break;
     }
@@ -233,6 +347,7 @@ static int run(int argc, char **argv) {
     }
     // Local option parsing keeps the shell's getopt state untouched.
     unsigned flags = 0;
+    int chars = 0;
     while (index < argc && argv[index][0] == '-' && argv[index][1]) {
         const char *arg = argv[index++] + 1;
         if (!strcmp(arg, "-"))
@@ -257,10 +372,16 @@ static int run(int argc, char **argv) {
             if (*end)
                 usage(2);
         } else if (is_cut && (opt == 'b' || opt == 'c')) {
+            if (compatible && state[0])
+                delegate();
+            chars = opt == 'c';
             state[0] = state[1] = decimal(arg, &end);
             if (*end == '-') {
                 end++;
-                state[1] = *end ? decimal(end, &end) : UINT64_MAX;
+                int open_end = !*end;
+                state[1] = open_end ? UINT64_MAX : decimal(end, &end);
+                if (compatible && !open_end && state[1] > INT64_MAX)
+                    delegate();
             }
             if (*end || !state[0] || state[0] > state[1])
                 usage(2);
@@ -273,6 +394,21 @@ static int run(int argc, char **argv) {
         usage(2);
     if (is_wc && flags == 1)
         name = "line_count";
+    if (compatible) {
+        if (argc - index > 1 || getenv("POSIXLY_CORRECT"))
+            delegate();
+        if (is_wc && flags != 1 && flags != 4)
+            delegate();
+        if (chars) {
+            const char *locale = ctype_locale();
+            if (!strcmp(locale, "C") || !strcmp(locale, "POSIX"))
+                chars = 0;
+            else if (!strcasestr(locale, "utf-8") && !strcasestr(locale, "utf8"))
+                delegate();
+        }
+        if (is_cut && state[0] > INT64_MAX)
+            delegate();
+    }
     uint8_t trap = 0;
     if (!guest)
         guest = wtime_aot_new(NULL, NULL, 0, &trap);
@@ -281,25 +417,65 @@ static int run(int argc, char **argv) {
         return 1;
     }
     struct stat dest;
-    if (fstat(STDOUT_FILENO, &dest))
+    if (fstat(STDOUT_FILENO, &dest)) {
+        if (compatible)
+            delegate();
         fail("stdout");
+    }
+    if (compatible && S_ISCHR(dest.st_mode) && dest.st_rdev != makedev(1, 3) &&
+        !isatty(STDOUT_FILENO))
+        delegate();
     do {
         const char *path = argv[index];
         int use_stdin = !path || !strcmp(path, "-");
+        if (compatible && !use_stdin) {
+            struct stat check;
+            if (stat(path, &check) || !S_ISREG(check.st_mode) || check.st_size == 0)
+                delegate();
+            if (is_wc && strchr(path, '\n'))
+                delegate();
+        }
         int fd = use_stdin ? STDIN_FILENO : open(path, O_RDONLY);
         if (!use_stdin)
             opened = fd;
-        if (fd < 0)
+        if (fd < 0) {
+            if (compatible)
+                delegate();
             fail(path);
+        }
         struct stat source;
-        if (fstat(fd, &source))
+        if (fstat(fd, &source)) {
+            if (compatible)
+                delegate();
             fail("input");
+        }
+        if (compatible && use_stdin && !S_ISFIFO(source.st_mode))
+            delegate();
         if (S_ISREG(source.st_mode) && source.st_dev == dest.st_dev &&
             source.st_ino == dest.st_ino) {
+            if (compatible)
+                delegate();
             dprintf(STDERR_FILENO, "Input and output are the same file\n");
             return 1;
         }
-        if (!lines || state[0]) {
+#ifdef SQUID_MODULE
+        slot = SLOTS;
+        if (compatible && !use_stdin && (is_nl || is_cut || (is_wc && flags == 1))) {
+            const char *mode = getenv("SQUID_TOOLS_CACHE");
+            if (mode && !strcmp(mode, "0"))
+                clear_transforms();
+            else
+                slot = 0;
+        }
+#endif
+        if (compatible && chars) {
+            if (use_stdin)
+                delegate();
+            ascii_cut(fd, source.st_size);
+        } else if (is_wc && flags == 4 && !use_stdin && S_ISREG(source.st_mode) &&
+                   source.st_size > 0) {
+            state[2] = source.st_size;
+        } else if (!lines || state[0]) {
             if (!strcmp(name, "tail"))
                 tail(fd);
             else
@@ -340,15 +516,20 @@ static int run(int argc, char **argv) {
 }
 
 void squid_core_drop(void) {
+#ifdef SQUID_MODULE
+    clear_transforms();
+#endif
     if (guest)
         wtime_aot_drop(guest);
     guest = NULL;
 }
 
-int squid_core(int argc, char **argv) {
+int squid_core(int argc, char **argv, int compat) {
+    compatible = compat;
     memset(state, 0, sizeof state);
     opened = -1;
     spool = NULL;
+    snapshot = NULL;
     int status;
     switch (setjmp(abort_command)) {
     case 0:
@@ -358,6 +539,9 @@ int squid_core(int argc, char **argv) {
         squid_core_drop();
         status = 1;
         break;
+    case DELEGATE:
+        status = DELEGATE;
+        break;
     case 2:
         status = 2;
         break;
@@ -365,6 +549,7 @@ int squid_core(int argc, char **argv) {
         status = 0;
         break; // --help
     }
+    free(snapshot);
     if (opened >= 0)
         close(opened);
     if (spool)
@@ -373,5 +558,30 @@ int squid_core(int argc, char **argv) {
 }
 
 #ifndef SQUID_MODULE
-int main(int argc, char **argv) { return squid_core(argc, argv); }
+// Skip our own aliases even when the build directory leads PATH.
+int main(int argc, char **argv) {
+    const char *tool = basename(argv[0]);
+    if (!strcmp(tool, "squid-tools"))
+        return squid_core(argc, argv, 0);
+    int status = squid_core(argc, argv, 1);
+    if (status != DELEGATE)
+        return status;
+    struct stat self, target;
+    const char *path = getenv("PATH");
+    if (stat("/proc/self/exe", &self) || !path)
+        return 127;
+    char *dirs = strdup(path), *rest = dirs, *dir;
+    char file[PATH_MAX];
+    argv[0] = (char *)tool;
+    while ((dir = strsep(&rest, ":"))) {
+        int n = snprintf(file, sizeof file, "%s/%s", *dir ? dir : ".", tool);
+        if (n < 0 || (size_t)n >= sizeof file || stat(file, &target))
+            continue;
+        if (target.st_dev != self.st_dev || target.st_ino != self.st_ino)
+            execv(file, argv);
+    }
+    free(dirs);
+    dprintf(STDERR_FILENO, "%s: original tool not found on PATH\n", tool);
+    return 127;
+}
 #endif
