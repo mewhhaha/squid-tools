@@ -4,7 +4,7 @@
 
 ## Reproduce the builtin comparison
 
-From the repository root, keep GNU coreutils and ripgrep on your path. See the [build requirements](../README.md#run-inside-zsh).
+From the repository root, keep GNU coreutils and ripgrep on your path. See the [build requirements](../README.md#build-requirements).
 
 ```sh
 make test test-modules
@@ -70,10 +70,12 @@ These files describe the standalone version at [4b79b7c](https://github.com/mewh
 
 ## Alias model
 
-We start with 4,478 sessions in the private agent-cli-stats snapshot at `1e671b3`. Timings in that snapshot include pipeline and wrapper costs. Only invocation counts enter this model. The checked-in aggregate is sufficient to rerun the report without access to any agent history.
+We start with 4,478 sessions in the private agent-cli-stats snapshot at `1e671b3`. The [history chart](history.svg) sums calls and attributed milliseconds per tool from [usage.json](usage.json). It counts every recognized pipeline stage. For 309,104 calls to these seven tools as pipeline producers, the study attributed elapsed time to the first command, including pipeline and wrapper costs. For compound commands it split elapsed time across producers using their mean solo durations as weights where available. It excluded missing timings and durations over 30 minutes.
+
+The [savings chart](savings.svg) uses the same calculation as [the timing report](SPEED.md#estimated-seconds-saved-with-builtins). It uses call counts and sampled arguments from the study, with timing differences from the benchmark. Estimated eligible counts exclude the fallback group. The figures round each total independently. To regenerate both charts from the committed aggregates without reading any histories, run `python3 -B benchmarks/charts.py` from the repository root.
 
 The optional [usage sampler](usage.py) classifies every fortieth Codex database row by row ID, plus the available Claude Code and Antigravity histories. The histories continued growing after the count snapshot. The sampler reads local histories only when explicitly run with a path to the private statistics checkout. It never executes a past command. We retain counts by tool, agent and argument shape. We exclude redirects, variable expansion and ambiguous argument lists from substitutions. This is a shell parsing heuristic. We cannot recover the actual file size, terminal, environment, or input stream from those counts.
 
-For each agent and tool, multiply the recorded total by the fraction of sampled calls in each recognized group. Multiply those estimates by the median paired difference for the benchmark representing that group and sum. Each search class weights its three queries equally. The three size scenarios vary the files and hold pipes fixed. The project scenario substitutes the real standard library queries. All eligible searches are represented by numbered searches. The directory runs are standalone comparisons.
+For each agent and tool, multiply the recorded total by the fraction of sampled calls in each recognized group. Multiply those estimates by the median paired difference for the benchmark representing that group and sum. Each search class weights its three queries equally. The three size scenarios vary the files and hold pipes fixed. All eligible searches are represented by numbered searches. The directory runs are standalone comparisons.
 
 The current model applies measured single-file and pipe differences to recognized calls. Other `rg` calls use the `-C1` fallback as a proxy and never receive a positive saving. The model assigns zero change to unrecognized coreutils calls, so it omits their fallback overhead. Directory runs stay separate. Summed command time overstates waiting time for overlapping commands. Different input sizes, shell settings, locales and machine load can all change the results.

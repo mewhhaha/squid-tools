@@ -1,173 +1,215 @@
 {
   "agy": {
     "cat": {
+      "attributed_timed_calls": 2160,
       "calls": 2280,
       "sample": {
         "file": 830,
         "other": 1704,
         "pipe": 1
-      }
+      },
+      "total_ms": 1150569.8
     },
     "cut": {
+      "attributed_timed_calls": 10,
       "calls": 243,
       "sample": {
         "other": 70,
         "pipe": 173
-      }
+      },
+      "total_ms": 22280.7
     },
     "head": {
+      "attributed_timed_calls": 1747,
       "calls": 15570,
       "sample": {
         "file": 571,
         "other": 953,
         "pipe": 14675
-      }
+      },
+      "total_ms": 1403200.6
     },
     "nl": {
+      "attributed_timed_calls": 36,
       "calls": 89,
       "sample": {
         "file": 33,
         "other": 8,
         "pipe": 49
-      }
+      },
+      "total_ms": 10620.0
     },
     "rg": {
+      "attributed_timed_calls": 14128,
       "calls": 14480,
       "sample": {
         "alternation": 914,
         "literal": 362,
         "other": 12986,
         "regex": 957
-      }
+      },
+      "total_ms": 21185699.0
     },
     "tail": {
+      "attributed_timed_calls": 1118,
       "calls": 2366,
       "sample": {
         "file": 170,
         "other": 677,
         "pipe": 1585
-      }
+      },
+      "total_ms": 1090502.6
     },
     "wc": {
+      "attributed_timed_calls": 471,
       "calls": 881,
       "sample": {
         "file": 164,
         "other": 341,
         "pipe": 386
-      }
+      },
+      "total_ms": 276705.4
     }
   },
   "claude-code": {
     "cat": {
+      "attributed_timed_calls": 6027,
       "calls": 8072,
       "sample": {
         "file": 2382,
         "other": 5554,
         "pipe": 136
-      }
+      },
+      "total_ms": 3530723.9
     },
     "cut": {
+      "attributed_timed_calls": 1311,
       "calls": 5782,
       "sample": {
         "file": 33,
         "other": 233,
         "pipe": 5516
-      }
+      },
+      "total_ms": 56878.2
     },
     "head": {
+      "attributed_timed_calls": 2013,
       "calls": 18295,
       "sample": {
         "file": 152,
         "other": 591,
         "pipe": 17552
-      }
+      },
+      "total_ms": 95517.9
     },
     "nl": {
+      "attributed_timed_calls": 0,
       "calls": 0,
-      "sample": {}
+      "sample": {},
+      "total_ms": 0
     },
     "rg": {
+      "attributed_timed_calls": 265,
       "calls": 537,
       "sample": {
         "alternation": 35,
         "literal": 21,
         "other": 435,
         "regex": 46
-      }
+      },
+      "total_ms": 7720.5
     },
     "tail": {
+      "attributed_timed_calls": 4388,
       "calls": 7742,
       "sample": {
         "file": 449,
         "other": 1096,
         "pipe": 6197
-      }
+      },
+      "total_ms": 18660887.8
     },
     "wc": {
+      "attributed_timed_calls": 543,
       "calls": 1171,
       "sample": {
         "file": 254,
         "other": 497,
         "pipe": 420
-      }
+      },
+      "total_ms": 21450.2
     }
   },
   "codex": {
     "cat": {
+      "attributed_timed_calls": 69137,
       "calls": 165494,
       "sample": {
         "file": 1605,
         "other": 2594,
         "pipe": 2
-      }
+      },
+      "total_ms": 3562095.8
     },
     "cut": {
+      "attributed_timed_calls": 380,
       "calls": 64084,
       "sample": {
         "other": 96,
         "pipe": 1589
-      }
+      },
+      "total_ms": 13347.5
     },
     "head": {
+      "attributed_timed_calls": 24667,
       "calls": 289193,
       "sample": {
         "file": 455,
         "other": 826,
         "pipe": 6052
-      }
+      },
+      "total_ms": 2357447.4
     },
     "nl": {
+      "attributed_timed_calls": 5136,
       "calls": 29495,
       "sample": {
         "file": 690,
         "other": 31,
         "pipe": 14
-      }
+      },
+      "total_ms": 10293.6
     },
     "rg": {
+      "attributed_timed_calls": 104271,
       "calls": 412480,
       "sample": {
         "alternation": 1254,
         "literal": 284,
         "other": 6600,
         "regex": 2251
-      }
+      },
+      "total_ms": 2887123.1
     },
     "tail": {
+      "attributed_timed_calls": 65679,
       "calls": 209411,
       "sample": {
         "file": 144,
         "other": 3390,
         "pipe": 1819
-      }
+      },
+      "total_ms": 35850872.2
     },
     "wc": {
+      "attributed_timed_calls": 5617,
       "calls": 18365,
       "sample": {
         "file": 44,
         "other": 285,
         "pipe": 141
-      }
+      },
+      "total_ms": 25281.7
     }
   }
 }

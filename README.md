@@ -98,6 +98,16 @@ With the original names loaded in zsh, all seven tools beat stock across **69 of
 
 Each tool's median gives equal weight to its cases. Disabling the block cache still yielded 69 wins and 43 cases above 10×. The two runs have independent stock timings, so differences include scheduling noise. Pipelines reached 2.7–3.8× and compiler-tree content searches reached 1.5–1.8×. Standalone executables won 50 of 69 cases and none reached 10×. Delegation is a separate control and can be slower than stock.
 
-The [usage model](benchmarks/README.md#alias-model) projects about **8 minutes** of cumulative command time saved across 4,478 sessions with 60 kB files. That estimate depends on machine load, file sizes, query repetition and whether tools run in the same shell.
-
 Run `make bench-modules` to produce `build/SPEED.md` and `build/speed.json`. The timer compares the installed originals with the seven named executables and the same names loaded as builtins. It also runs the builtins with block reuse disabled. `make bench` measures standalone executables. Neither benchmark reads command history.
+
+## What would the builtins save in my sessions?
+
+Across **4,478 Codex, Claude Code and Antigravity sessions**, the study counted **1,266,030 calls** to these seven tools. `rg` was the most frequent. `tail` accounted for 15h 27m of the 25h 37m attributed to the seven tools, including time spent waiting.
+
+![Calls and attributed time by tool. rg led with 427,497 calls and tail had the most attributed time.](benchmarks/history.svg)
+
+The [study data](benchmarks/usage.json) counts each pipeline stage but assigns elapsed time to the first command. Of 763,817 shell calls across all tools, 346,259 had usable timings. Speeding up a filter cannot recover time spent waiting for input.
+
+![Projected savings by tool for 60 kB files. The model estimates about 696,000 eligible calls across seven tools.](benchmarks/savings.svg)
+
+The [usage model](benchmarks/README.md#alias-model) projects **8m 08s of cumulative command time saved** before about 2s of module loading if loaded once per session. `rg` and `head` account for most of the estimate. The model applies [measured time differences](benchmarks/SPEED.md#estimated-seconds-saved-with-builtins) to sampled command forms across all calls, including untimed calls. The two graphs cover different populations. Overlapping commands, file sizes, query repetition and shell lifetimes affect how much sooner a session finishes.

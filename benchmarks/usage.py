@@ -101,7 +101,15 @@ for name, collect_agent in [("codex", codex), ("claude-code", collect.collect_cl
                             ("agy", collect.collect_agy)]:
     shapes.clear()
     collect_agent()
-    calls = {t["cli"]: t["calls"] for t in summary["agents"][name]["tools"]}
-    result[name] = {tool: {"calls": calls.get(tool, 0), "sample": dict(shapes[tool])} for tool in sorted(tools)}
+    tools_by_name = {t["cli"]: t for t in summary["agents"][name]["tools"]}
+    result[name] = {}
+    for tool in sorted(tools):
+        entry = tools_by_name.get(tool, {})
+        result[name][tool] = {
+            "calls": entry.get("calls", 0),
+            "attributed_timed_calls": entry.get("attributed_timed_calls", 0),
+            "total_ms": entry.get("total_ms", 0),
+            "sample": dict(shapes[tool]),
+        }
     print(name, result[name], file=sys.stderr, flush=True)
 print(json.dumps(result, indent=2, sort_keys=True))

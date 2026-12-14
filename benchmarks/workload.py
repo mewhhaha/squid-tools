@@ -1,6 +1,7 @@
 """Map anonymized command counts to benchmark cases."""
 import collections
 import json
+from statistics import median
 from pathlib import Path
 
 usage = json.loads(Path(__file__).with_name("usage.json").read_text())
@@ -28,3 +29,12 @@ def model(tool, size, agents):
             elif shape == "file":
                 result[f"{tool}.{size}.file"] += n
     return result
+
+
+def estimated_seconds(tool, size, samples, candidate=2, agents=usage):
+    """Apply the paired timing difference to each sampled command shape."""
+    total = 0.0
+    for key, n in model(tool, size, agents).items():
+        gain = median(row[0] - row[candidate] for row in samples[key])
+        total += n * (min(gain, 0) if key == "rg.fallback" else gain)
+    return total / 1e6

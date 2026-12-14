@@ -4,7 +4,7 @@ from pathlib import Path
 from statistics import median
 import sys
 
-from workload import model, usage
+from workload import estimated_seconds
 
 run = json.loads(Path(sys.argv[1]).read_text())
 meta = run["meta"]
@@ -70,12 +70,8 @@ print("The [usage model](README.md#alias-model) assumes 4,478 sessions. "
 table("Tool", *sizes, "Medium without reuse")
 totals = [0.0] * 4
 for tool in tools:
-    values = []
-    for size, data in [*((s, samples) for s in sizes), ("medium", uncached)]:
-        def gain(key):
-            diff = median(r[0] - r[-1 if data is uncached else 2] for r in data[key])
-            return min(diff, 0) if key == "rg.fallback" else diff
-        values.append(sum(n * gain(key) for key, n in model(tool, size, usage).items()) / 1e6)
+    values = [estimated_seconds(tool, size, samples) for size in sizes]
+    values.append(estimated_seconds(tool, "medium", uncached, 1))
     totals = [x + y for x, y in zip(totals, values)]
     row(tool, *(f"{v:+,.1f}" for v in values))
 row("All seven", *(f"{v:+,.1f}" for v in totals))
