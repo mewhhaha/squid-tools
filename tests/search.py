@@ -58,6 +58,19 @@ with tempfile.TemporaryDirectory() as tmp:
         for args in patterns:
             check(args, data)
             check([*args, str(path)])
+    # Test every candidate lane, including the high bit of the combined mask.
+    # A shorter alternative can still match at EOF beyond the last vector
+    # position that's safe for the longest one.
+    block = b"".join(b"." * offset + b"ababa" + b"." * 40 + b"\n" for offset in range(64))
+    block += b"x" * 262143 + b"ababa\n" + b"y" * 255 + b"\na"
+    path.write_bytes(block)
+    for pattern in ("aba", "aba|ba", "abz|aba|ba", "aba|aba|ba|a", "y" * 255 + "|a"):
+        check(["-n", pattern, str(path)])
+    # Block scans must agree with line-by-line matching, including empty
+    # records, escaped punctuation and end anchors on an unterminated line.
+    path.write_bytes(b"foo\n\nbar\n[ab]\n" * 12000 + b"foo")
+    for pattern in (r"^$", r"^foo$", r"foo\z", r"\Afoo", r"\[ab\]|foo", r"foo\s", r"\bbar\b"):
+        check(["-n", pattern, str(path)])
     # Exercise required prefixes after the regex scanner warms up. Reject
     # false positives, retain alternate prefixes, and allow empty matches.
     large = b"unrelated line\n" * 10000 + b"parse_module_extra\nparse_module\ncheck_module\nALPHA\n"
@@ -66,6 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(["-n", pattern], large)
     check(["-an", "alpha"], b"alpha\0alpha\n")
     check(["-n", "["], b"", expected=2)
+    check(["-g", "[z-a]", "alpha", str(path)], expected=2)
     check(["alpha", "missing.txt"], expected=2)
     check(["alpha", "missing.txt", "sample.txt"], expected=2)
     Path(".git").mkdir()

@@ -49,4 +49,20 @@ printf 'match\0\n' >> "$file"
 compare rg -n match "$file"
 command head -c 4300000 /dev/zero | tr '\0' 'x' > "$file"
 compare rg x "$file"
+# Fill the cache, then change only the incoming line number of block two.
+# Replacing a small entry with a larger result must preserve its state key.
+python3 - "$file" "$work/other" <<'PYDATA'
+from pathlib import Path
+import sys
+a, b = map(Path, sys.argv[1:])
+a.write_bytes(b"\n" * (6 * 1024 * 1024))
+b.write_bytes(b"x\n" * 65536 + b"a\n" * 16000)
+PYDATA
+export SQUID_TOOLS_CACHE=0
+wc -l "$file" >/dev/null
+export SQUID_TOOLS_CACHE=1
+wc -l "$file" >/dev/null
+nl "$work/other" >/dev/null
+python3 -c 'import sys; open(sys.argv[1], "r+b").write(b"\n" * 131072)' "$work/other"
+compare nl "$work/other"
 print 'same-shell edit and fallback checks passed'

@@ -1,4 +1,5 @@
-// Each ABI byte array starts with four little-endian U64s of stream state.
+// The first array starts with four little-endian U64s of stream state.
+// line_count and cut borrow a separate input view to avoid copying data.
 // The host carries that header from one call to the next. An empty payload
 // marks EOF for filters that need to terminate an unfinished line.
 import * as bytes from "std/bytes"
@@ -16,11 +17,47 @@ func header a -> b -> c -> d: #[U8] =>
 io cat (input: #[U8]): #[U8] =>
   return input
 
-io line_count (input: #[U8]): #[U8] =>
-  if input.length < start:
+// Each true lane is 0xff. Subtract it to count, then widen and reduce
+// before any 8-bit lane can wrap on its 256th newline.
+func count_lf (input: &[U8]): U32 =>
+  let n = input.length
+  let lf = simd.u8_splat 10u8
+  let total = 0u32
+  let i = 0u32
+  for ever:
+    if n - i < 64:
+      break
+    let acc0 = simd.u8_splat 0u8
+    let acc1 = simd.u8_splat 0u8
+    let acc2 = simd.u8_splat 0u8
+    let acc3 = simd.u8_splat 0u8
+    let chunk_iters = min ((n - i) >> 6) 255u32
+    for _ in 0..chunk_iters:
+      acc0 := simd.u8_sub self (simd.u8_eq (simd.load_u8x16 i input) lf)
+      acc1 := simd.u8_sub self (simd.u8_eq (simd.load_u8x16 (i + 16) input) lf)
+      acc2 := simd.u8_sub self (simd.u8_eq (simd.load_u8x16 (i + 32) input) lf)
+      acc3 := simd.u8_sub self (simd.u8_eq (simd.load_u8x16 (i + 48) input) lf)
+      i := self + 64
+    let s0 = simd.u16_add (simd.u16_extadd_pairwise acc0) (simd.u16_extadd_pairwise acc1)
+    let s1 = simd.u16_add (simd.u16_extadd_pairwise acc2) (simd.u16_extadd_pairwise acc3)
+    total := self + simd.u32_sum (simd.u32_extadd_pairwise_u16 (simd.u16_add s0 s1))
+  for ever:
+    if n - i < 16:
+      break
+    let m = simd.u8_bitmask (simd.u8_eq (simd.load_u8x16 i input) lf)
+    total := self + m.count_ones
+    i := self + 16
+  for pos in i..n:
+    if input[pos] == 10:
+      total := self + 1
+  return total
+
+io line_count (parts: (#[U8], &[U8])): #[U8] =>
+  let (hdr, input) = parts
+  if hdr.length < start:
     return @panic "short line count block"
-  let n = bytes.count_byte_view 10u8 (&input[start..])
-  return header (bytes.read_u64_le 0 input + n.to_u64) 0 0 0
+  let n = count_lf input
+  return header (bytes.read_u64_le 0 hdr + n.to_u64) 0 0 0
 
 io wc (input: #[U8]): #[U8] =>
   let lines = bytes.read_u64_le 0 input
@@ -73,7 +110,7 @@ io tail (input: #[U8]): #[U8] =>
 // Find the next record, including its LF when present. A block can
 // begin or end inside a record.
 @[inline]
-func line_end (input: #[U8]) -> (at: U32): U32 =>
+func line_end (input: &[U8]) -> (at: U32): U32 =>
   let pos = at
   let lf = simd.u8_splat 10u8
   for ever:
@@ -113,7 +150,7 @@ io nl (input: #[U8]): #[U8] =>
   for ever:
     if pos >= input.length:
       break
-    let end = line_end input pos
+    let end = line_end (&input[0..]) pos
     if end <= pos or end > input.length or pos < 7:
       return @panic "invalid line boundary"
     if open_line != 0:
@@ -165,7 +202,7 @@ io nl (input: #[U8]): #[U8] =>
 // When keeping a prefix, every complete line in the next "last"
 // bytes fits. Jump to the final LF in that window if we find one.
 @[inline]
-func complete_prefix (input: #[U8]) -> (at: U32) -> (stop: U32): U32 =>
+func complete_prefix (input: &[U8]) -> (at: U32) -> (stop: U32): U32 =>
   let scan = stop
   let lf = simd.u8_splat 10u8
   for ever:
@@ -177,15 +214,17 @@ func complete_prefix (input: #[U8]) -> (at: U32) -> (stop: U32): U32 =>
     scan := self - 16
 
 // Select the overlap of a line fragment and the requested byte range.
-io cut (input: #[U8]): #[U8] =>
-  let first = bytes.read_u64_le 0 input
-  let last = bytes.read_u64_le 8 input
-  let pos = bytes.read_u64_le 16 input
+// Set state[3] = 1 when the block is completely unchanged so the host
+// can emit its input buffer directly without copying.
+io cut (parts: (#[U8], &[U8])): #[U8] =>
+  let (hdr, input) = parts
+  let first = bytes.read_u64_le 0 hdr
+  let last = bytes.read_u64_le 8 hdr
+  let pos = bytes.read_u64_le 16 hdr
   let out = header first last 0 0
-  out := bytes.reserve input.length self
-  // Delay contiguous ranges until a byte actually has to be skipped.
-  let run = start
-  let at = start
+  let run = 0u32
+  let at = 0u32
+  let modified = false
   for ever:
     if at >= input.length:
       break
@@ -204,17 +243,26 @@ io cut (input: #[U8]): #[U8] =>
     let lo = if first <= pos then at else at + (min (first - pos - 1) len.to_u64).to_u32
     let hi = if last <= pos then at else at + (min (last - pos) len.to_u64).to_u32
     if lo > at:
+      if not modified:
+        out := bytes.reserve (start + input.length) self
+        modified := true
       if run < at:
         out := bytes.extend_view (&input[run..at]) self
       run := lo
     if hi < at + len:
+      if not modified:
+        out := bytes.reserve (start + input.length) self
+        modified := true
       if run < hi and hi <= input.length:
         out := bytes.extend_view (&input[run..hi]) self
       run := at + len
     pos := if terminated then 0 else next
     at := end
+  if not modified and not (input.length == 0 and pos != 0):
+    out := bytes.write_u64_le 16 pos self
+    return bytes.write_u64_le 24 1 out
   if run < input.length:
     out := bytes.extend_view (&input[run..input.length]) self
-  if input.length == start and pos != 0:
+  if input.length == 0 and pos != 0:
     out := self.push 10u8
   return bytes.write_u64_le 16 pos out

@@ -57,6 +57,12 @@ with tempfile.TemporaryDirectory() as tmp:
         for command in commands:
             compare(command.split(), data)
             compare([*command.split(), str(path)], b"")
+    # Exercise full SIMD counters and an unfinished range across 128 KiB.
+    path.write_bytes(b"\n" * 131073)
+    compare(["wc", "-l", str(path)], b"")
+    path.write_bytes(b"x" * 131079 + b"\nlast")
+    compare(["cut", "-b1-131075", str(path)], b"")
+    compare(["tail", "-n2", str(path)], b"")
     # Check the transition out of the packed six-digit field, and
     # prefix cuts around SIMD, line, and block boundaries.
     compare(["nl", "-ba"], b"\n" * 1000001 + b"last")

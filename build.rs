@@ -2,7 +2,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=src/search.sq");
-    for var in ["SQUID", "WTIME_AOT_BIN", "SQUIDC_BIN"] {
+    for var in ["SQUID", "WTIME_AOT_BIN", "SQUIDC_BIN", "CFLAGS"] {
         println!("cargo:rerun-if-env-changed={var}");
     }
     let squid = env::var_os("SQUID").unwrap_or_else(|| "squid".into());

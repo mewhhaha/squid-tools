@@ -26,7 +26,10 @@ extern void wtime_aot_mem_data(Guest *, uint8_t **, size_t *);
 extern int32_t wtime_aot_call_export(Guest *, const uint8_t *, size_t, uint64_t, uint64_t *,
                                      uint8_t *);
 
-enum { BLOCK = 32768 };
+extern int32_t wtime_aot_bind_ro_memory(Guest *, uint32_t, const uint8_t *, size_t);
+extern int32_t wtime_aot_unbind_ro_memory(Guest *, uint32_t);
+
+enum { BLOCK = 131072, WINDOW = 8192 };
 static Guest *guest;
 static uint64_t state[4];
 static uint8_t buf[BLOCK];
@@ -121,11 +124,12 @@ static uint8_t *memory(uint64_t offset, size_t length) {
 // in the shell. Always reread the file, including after a same-size edit.
 // This deliberately uses no inode/timestamp shortcut and never caches pipes.
 #ifdef SQUID_MODULE
-enum { SLOTS = 64 };
+enum { SLOTS = (6 * 1024 * 1024) / (3 * BLOCK) };
 struct Transform {
     const char *name;
     uint64_t before[4], after[4];
     size_t input_len, output_len;
+    int passthrough;
     uint8_t input[BLOCK], output[2 * BLOCK];
 };
 static struct Transform *recent[SLOTS];
@@ -141,7 +145,7 @@ static void clear_transforms(void) {
 
 // Each array has a four-byte length followed by the header and payload.
 // Guest calls can move memory, so reacquire the pointer after every call.
-static void process(const char *name, size_t n) {
+static void process_buf(const char *name, const uint8_t *data, size_t n) {
 #ifdef SQUID_MODULE
     struct Transform *entry = NULL;
     if (slot < SLOTS && n) {
@@ -150,9 +154,12 @@ static void process(const char *name, size_t n) {
             *place = calloc(1, sizeof **place);
         entry = *place;
         if (entry && entry->name && entry->input_len == n && !strcmp(entry->name, name) &&
-            !memcmp(entry->before, state, sizeof state) && !memcmp(entry->input, buf, n)) {
+            !memcmp(entry->before, state, sizeof state) && !memcmp(entry->input, data, n)) {
             memcpy(state, entry->after, sizeof state);
-            write_all(STDOUT_FILENO, entry->output, entry->output_len);
+            if (entry->passthrough)
+                write_all(STDOUT_FILENO, data, n);
+            else
+                write_all(STDOUT_FILENO, entry->output, entry->output_len);
             return;
         }
         if (entry) {
@@ -161,13 +168,28 @@ static void process(const char *name, size_t n) {
         }
     }
 #endif
-    uint32_t len = sizeof state + n;
+    int cut = !strcmp(name, "cut");
+    int borrow = cut || !strcmp(name, "line_count");
+    uint32_t len = sizeof state + (borrow ? 0 : n);
     uint64_t ptr = call("squid:allocate", (len + 7u) & ~3u);
     uint8_t *in = memory(ptr, 4 + len);
     memcpy(in, &len, 4);
     memcpy(in + 4, state, sizeof state);
-    memcpy(in + 4 + sizeof state, buf, n);
-    ptr = call(name, ptr);
+    if (borrow) {
+        // A trap aborts the command and drops the guest before freeing data.
+        if (wtime_aot_bind_ro_memory(guest, 1, data, n)) {
+            dprintf(STDERR_FILENO, "Failed to bind Squid input block\n");
+            longjmp(abort_command, 1);
+        }
+        ptr = call(name, ((uint64_t)n << 32) | ptr);
+        if (wtime_aot_unbind_ro_memory(guest, 1)) {
+            dprintf(STDERR_FILENO, "Failed to release Squid input block\n");
+            longjmp(abort_command, 1);
+        }
+    } else {
+        memcpy(in + 4 + sizeof state, data, n);
+        ptr = call(name, ptr);
+    }
     memcpy(&len, memory(ptr, 4), 4);
     if (len < sizeof state) {
         dprintf(STDERR_FILENO, "Missing Squid stream state\n");
@@ -175,12 +197,19 @@ static void process(const char *name, size_t n) {
     }
     uint8_t *out = memory(ptr + 4, len);
     memcpy(state, out, sizeof state);
-    write_all(STDOUT_FILENO, out + sizeof state, len - sizeof state);
+    int passthrough = cut && state[3] == 1;
+    if (passthrough) {
+        state[3] = 0;
+        write_all(STDOUT_FILENO, data, n);
+    } else {
+        write_all(STDOUT_FILENO, out + sizeof state, len - sizeof state);
+    }
 #ifdef SQUID_MODULE
     if (entry && len - sizeof state <= sizeof entry->output) {
+        entry->passthrough = passthrough;
         entry->input_len = n;
         entry->output_len = len - sizeof state;
-        memcpy(entry->input, buf, n);
+        memcpy(entry->input, data, n);
         memcpy(entry->output, out + sizeof state, entry->output_len);
         memcpy(entry->after, state, sizeof state);
         // Only the three static operation names below outlive argv.
@@ -190,6 +219,8 @@ static void process(const char *name, size_t n) {
     call("squid:finish_invocation", 0);
     call("squid:reset", 0);
 }
+
+static void process(const char *name, size_t n) { process_buf(name, buf, n); }
 
 // In a UTF-8 locale GNU cut -c counts characters. The byte fast path
 // is valid for ASCII only. Inspect exactly the data we'll process, and
@@ -208,8 +239,7 @@ static void ascii_cut(int fd, off_t size) {
         delegate();
     for (size_t at = 0; at < len; at += BLOCK) {
         size_t n = len - at < BLOCK ? len - at : BLOCK;
-        memcpy(buf, snapshot + at, n);
-        process("cut", n);
+        process_buf("cut", snapshot + at, n);
     }
     process("cut", 0);
 }
@@ -226,9 +256,12 @@ static void stream(int fd, const char *name) {
                 break;
         }
     }
+    // Short prefix and suffix requests usually fit in one small read.
+    size_t block_size = !strcmp(name, "head") && state[0] <= 256 ? WINDOW : BLOCK;
     size_t held = 0;
     for (;;) {
-        size_t got = read_block(fd, buf + held, BLOCK - held);
+        size_t got = read_block(fd, buf + held, block_size - held);
+        block_size = BLOCK;
         size_t n = held + got;
         held = 0;
         // A GNU nl section delimiter can be split across reads. Hold
@@ -289,8 +322,10 @@ static void tail(int fd) {
     if (pos < 0)
         fail("seek");
     state[1] = 1;
+    size_t window = state[0] <= 256 ? WINDOW : BLOCK;
     while (pos > begin && state[0]) {
-        size_t n = pos - begin > BLOCK ? BLOCK : (size_t)(pos - begin);
+        size_t n = (size_t)(pos - begin) > window ? window : (size_t)(pos - begin);
+        window = BLOCK;
         pos -= n;
         if (lseek(fd, pos, SEEK_SET) < 0)
             fail("seek");

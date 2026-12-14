@@ -6,6 +6,7 @@
 
 #ifdef SQUID_SEARCH
 extern int squid_search(int, char **, int);
+extern void squid_search_drop(void);
 #else
 extern int squid_core(int, char **, int);
 extern void squid_core_drop(void);
@@ -78,7 +79,9 @@ int enables_(Module m, int **p) { return handlefeatures(m, &features, p); }
 int boot_(Module m) { return 0; }
 int cleanup_(Module m) { return setfeatureenables(m, &features, NULL); }
 int finish_(Module m) {
-#ifndef SQUID_SEARCH
+#ifdef SQUID_SEARCH
+    squid_search_drop();
+#else
     squid_core_drop();
 #endif
     return 0;

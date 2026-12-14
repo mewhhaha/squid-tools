@@ -1,18 +1,46 @@
 // The host supplies whole lines as a borrowed block. Each literal is a
 // one-byte length followed by its bytes. Return the starting offsets of
-// matching lines, grouped by literal. The host merges overlapping hits.
+// matching lines grouped by literal. The host merges overlapping hits.
 import * as bytes from "std/bytes"
 import * as simd from "std/simd"
 
-func matches (input: &[U8]) -> (pos: U32) -> (word: &[U8]): Bool =>
+@[inline]
+func matches_mid (input: &[U8]) -> (pos: U32) -> (word: &[U8]): Bool =>
+  if word.length <= 2:
+    return true
   if pos > input.length or word.length > input.length - pos:
     return false
-  for i in 0..word.length:
+  for i in 1..(word.length - 1):
     if input[pos + i] != word[i]:
       return false
   return true
 
-// Check both ends of 16 possible starts at once. Only compare the
+@[inline]
+func matches_full (input: &[U8]) -> (pos: U32) -> (word: &[U8]): Bool =>
+  if pos >= input.length or word.length == 0 or word.length > input.length - pos:
+    return false
+  let offset = word.length - 1
+  if input[pos] != word[0] or input[pos + offset] != word[offset]:
+    return false
+  return matches_mid input pos word
+
+@[inline]
+func line_start (input: &[U8]) -> (at: U32) -> (hit: U32): U32 =>
+  let lf = simd.u8_splat 10u8
+  let scan = hit
+  for ever:
+    if scan < at + 16:
+      break
+    let mask = simd.u8_bitmask (simd.u8_eq (simd.load_u8x16 (scan - 16) input) lf)
+    if mask != 0:
+      return scan + 16 - @u32.leading_zeros mask
+    scan := self - 16
+  for ever:
+    if scan <= at or scan > input.length or input[scan - 1] == 10:
+      return scan
+    scan := self - 1
+
+// Check both ends of 32 possible starts per iteration. Only compare the
 // interior for surviving positions. Never load beyond the borrowed view.
 func find (input: &[U8]) -> (from: U32) -> (word: &[U8]): U32 =>
   if word.length == 0 or word.length > input.length:
@@ -23,6 +51,24 @@ func find (input: &[U8]) -> (from: U32) -> (word: &[U8]): U32 =>
   let limit = input.length - offset
   let at = from
   for ever:
+    if at + 32 > limit:
+      break
+    let a0 = simd.u8_eq (simd.load_u8x16 at input) first
+    let b0 = simd.u8_eq (simd.load_u8x16 (at + offset) input) last
+    let m0 = simd.u8_bitmask (simd.u8_and a0 b0)
+    let a1 = simd.u8_eq (simd.load_u8x16 (at + 16) input) first
+    let b1 = simd.u8_eq (simd.load_u8x16 (at + 16 + offset) input) last
+    let m1 = simd.u8_bitmask (simd.u8_and a1 b1)
+    let mask = m0 | (m1 << 16)
+    for ever:
+      if mask == 0:
+        break
+      let pos = at + bytes.first_mask_bit mask
+      if matches_mid input pos word:
+        return pos
+      mask := self & (self - 1)
+    at := self + 32
+  for ever:
     if at + 16 > limit:
       break
     let a = simd.u8_eq (simd.load_u8x16 at input) first
@@ -32,12 +78,12 @@ func find (input: &[U8]) -> (from: U32) -> (word: &[U8]): U32 =>
       if mask == 0:
         break
       let pos = at + bytes.first_mask_bit mask
-      if matches input pos word:
+      if matches_mid input pos word:
         return pos
       mask := self & (self - 1)
     at := self + 16
   for pos in at..limit:
-    if matches input pos word:
+    if matches_full input pos word:
       return pos
   return input.length
 
@@ -47,12 +93,7 @@ func scan (input: &[U8]) -> (word: &[U8]) -> (hits: own #[U32]): #[U32] =>
     let hit = find input at word
     if hit >= input.length:
       break
-    let line = hit
-    for ever:
-      if line <= at or input[line - 1] == 10:
-        break
-      line := self - 1
-    hits := self.push line
+    hits := self.push (line_start input at hit)
     let $Just stop = bytes.index_of_byte_view 10u8 (hit + word.length) input.length input else:
       break
     at := stop + 1

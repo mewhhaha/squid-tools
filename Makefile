@@ -11,7 +11,7 @@ all: $(BINS) build/rg
 
 build/rg target/release/libsquid_rg.a &: src/main.rs src/search.sq src/scanner.rs src/rg.rs Cargo.toml Cargo.lock build.rs
 	mkdir -p build
-	SQUID=$(SQUID) CC=$(CC) cargo build --locked --release
+	SQUID=$(SQUID) CC=$(CC) CFLAGS="$(CFLAGS)" cargo build --locked --release
 	cp target/release/rg build/rg
 
 build/tools.wasm: src/tools.sq

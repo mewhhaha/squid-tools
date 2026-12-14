@@ -3,10 +3,11 @@ mod scanner;
 use ignore::{WalkBuilder, overrides::OverrideBuilder};
 use memchr::{memchr, memchr_iter, memrchr};
 use regex::bytes::{Regex, RegexBuilder};
+use regex_syntax::hir::{Class, Hir, HirKind, Look};
 use std::cell::RefCell;
 use std::ffi::{CStr, OsString, c_char};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
@@ -26,6 +27,8 @@ const HELP: &str = "Usage: rg [OPTIONS] PATTERN [PATH ...]
   --hidden  include hidden files
   --no-ignore  disable ignore rules
   --sort path  sort directory entries";
+
+const BLOCK_SIZE: usize = 128 * 1024;
 
 #[derive(Default)]
 struct Options {
@@ -160,15 +163,74 @@ fn options(mut args: impl Iterator<Item = OsString>) -> io::Result<Option<Option
     Ok(Some(opts))
 }
 
+// Recognize literal patterns and literal alternations, including escaped
+// regex punctuation such as `input\[i\]`, so they bypass the regex engine.
+fn parse_literal_alternation(pattern: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut chars = pattern.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '|' => {
+                if !(1..=255).contains(&cur.len()) || words.len() >= 7 {
+                    return None;
+                }
+                words.push(std::mem::take(&mut cur));
+            }
+            '\\' => {
+                let next = chars.next()?;
+                if r"\.^$*+?()[]{}|".contains(next) {
+                    cur.push(next);
+                } else {
+                    return None;
+                }
+            }
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' => {
+                return None;
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !(1..=255).contains(&cur.len()) {
+        return None;
+    }
+    words.push(cur);
+    Some(words)
+}
+
+// Whole-block multi_line search is equivalent to per-line matching when the
+// expression cannot match a newline and does not use \A / \z anchors.
+fn hir_safe_for_block(hir: &Hir) -> bool {
+    match hir.kind() {
+        HirKind::Empty => true,
+        HirKind::Literal(lit) => !lit.0.contains(&b'\n'),
+        HirKind::Class(Class::Bytes(cls)) => !cls
+            .ranges()
+            .iter()
+            .any(|r| r.start() <= b'\n' && b'\n' <= r.end()),
+        HirKind::Class(Class::Unicode(cls)) => !cls
+            .ranges()
+            .iter()
+            .any(|r| r.start() <= '\n' && '\n' <= r.end()),
+        HirKind::Look(Look::Start | Look::End) => false,
+        HirKind::Look(_) => true,
+        HirKind::Repetition(rep) => hir_safe_for_block(&rep.sub),
+        HirKind::Capture(cap) => hir_safe_for_block(&cap.sub),
+        HirKind::Concat(subs) | HirKind::Alternation(subs) => subs.iter().all(hir_safe_for_block),
+    }
+}
+
 enum Matcher {
     Files,
     Literals(scanner::Scanner),
     Regex {
         re: Regex,
+        block_safe: bool,
         warmup: usize,
         filter: Option<scanner::Scanner>,
     },
 }
+
 impl Matcher {
     fn new(o: &Options) -> io::Result<Self> {
         if o.files {
@@ -178,35 +240,38 @@ impl Matcher {
         if pattern.contains('\n') {
             return Err(invalid("multiline search is unsupported"));
         }
-        let words = if o.fixed {
-            vec![pattern]
-        } else {
-            pattern.split('|').collect()
-        };
-        // Only bypass the regex parser when every alternative is literal.
-        if !o.insensitive
-            && words.len() <= 8
-            && words.iter().all(|w| {
-                (1..=255).contains(&w.len())
-                    && (o.fixed || !w.contains(|ch: char| r"\.^$*+?()[]{}".contains(ch)))
-            })
-        {
-            return Ok(Self::Literals(scanner::Scanner::new(&words)?));
+        if !o.insensitive {
+            if o.fixed {
+                if (1..=255).contains(&pattern.len()) {
+                    return Ok(Self::Literals(scanner::Scanner::new(&[pattern])));
+                }
+            } else if let Some(words) = parse_literal_alternation(pattern) {
+                let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+                return Ok(Self::Literals(scanner::Scanner::new(&refs)));
+            }
         }
         let pat = if o.fixed {
             regex::escape(pattern)
         } else {
             pattern.to_owned()
         };
+        let block_safe = regex_syntax::ParserBuilder::new()
+            .utf8(false)
+            .multi_line(true)
+            .case_insensitive(o.insensitive)
+            .build()
+            .parse(&pat)
+            .is_ok_and(|hir| hir_safe_for_block(&hir));
         let re = RegexBuilder::new(&pat)
+            .multi_line(block_safe)
             .case_insensitive(o.insensitive)
             .build()
             .map_err(invalid)?;
-        // Avoid paying for a second parse and guest setup on short searches.
-        // Zero means disabled or already attempted. Count bytes across files.
-        let warmup = if o.insensitive { 0 } else { 128 * 1024 };
+        // Delay prefix extraction until we have read at least 32 KiB.
+        let warmup = if o.insensitive { 0 } else { 32 * 1024 };
         Ok(Self::Regex {
             re,
+            block_safe,
             warmup,
             filter: None,
         })
@@ -234,7 +299,7 @@ impl Matcher {
             }
             words.push(word);
         }
-        scanner::Scanner::new(&words).ok()
+        Some(scanner::Scanner::new(&words))
     }
 
     fn scan(&mut self, block: &[u8], hits: &mut Vec<usize>) -> io::Result<()> {
@@ -242,7 +307,12 @@ impl Matcher {
         match self {
             Self::Files => unreachable!("file listing never scans contents"),
             Self::Literals(scanner) => scanner.scan(block, hits),
-            Self::Regex { re, warmup, filter } => {
+            Self::Regex {
+                re,
+                block_safe,
+                warmup,
+                filter,
+            } => {
                 if *warmup > 0 {
                     *warmup = warmup.saturating_sub(block.len());
                     if *warmup == 0 {
@@ -257,9 +327,31 @@ impl Matcher {
                     });
                     return Ok(());
                 }
+                if *block_safe {
+                    let scan_len = if block.ends_with(b"\n") {
+                        block.len() - 1
+                    } else {
+                        block.len()
+                    };
+                    let hay = &block[..scan_len];
+                    let mut at = 0;
+                    while at <= scan_len {
+                        let Some(m) = re.find_at(hay, at) else {
+                            break;
+                        };
+                        let line_start = memrchr(b'\n', &block[..m.start()]).map_or(0, |p| p + 1);
+                        hits.push(line_start);
+                        let Some(nl) = memchr(b'\n', &block[m.end()..]) else {
+                            break;
+                        };
+                        at = m.end() + nl + 1;
+                    }
+                    return Ok(());
+                }
                 let mut start = 0;
-                for end in memchr_iter(b'\n', block).chain(std::iter::once(block.len())) {
-                    if start < block.len() && re.is_match(&block[start..end]) {
+                while start < block.len() {
+                    let end = memchr(b'\n', &block[start..]).map_or(block.len(), |p| start + p);
+                    if re.is_match(&block[start..end]) {
                         hits.push(start);
                     }
                     start = end + 1;
@@ -280,12 +372,45 @@ enum Output<'a> {
     Staged(Vec<u8>),
 }
 
-impl Write for Output<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+impl Output<'_> {
+    #[inline]
+    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         match self {
-            Self::Direct(w) => w.write(data),
-            Self::Staged(v) if data.len() <= OUTPUT_LIMIT - v.len() => v.write(data),
-            Self::Staged(_) => Err(invalid("output exceeds staging limit")),
+            Self::Direct(w) => w.write_all(data),
+            Self::Staged(v) => {
+                if data.len() > OUTPUT_LIMIT - v.len() {
+                    return Err(invalid("output exceeds staging limit"));
+                }
+                v.extend_from_slice(data);
+                Ok(())
+            }
+        }
+    }
+
+    #[inline]
+    fn write_decimal(&mut self, mut n: usize, suffix: u8) -> io::Result<()> {
+        let mut tmp = [0u8; 24];
+        let mut i = tmp.len() - 1;
+        tmp[i] = suffix;
+        loop {
+            i -= 1;
+            tmp[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        self.write_all(&tmp[i..])
+    }
+
+    #[inline]
+    fn write_line(&mut self, data: &[u8]) -> io::Result<()> {
+        match memchr(b'\n', data) {
+            Some(end) => self.write_all(&data[..=end]),
+            None => {
+                self.write_all(data)?;
+                self.write_all(b"\n")
+            }
         }
     }
 
@@ -325,7 +450,7 @@ impl Index {
         next_line: usize,
         count: usize,
     ) {
-        if i >= 1024 || data.len() > 32768 {
+        if i >= 1024 || data.len() > BLOCK_SIZE {
             return;
         }
         if self.blocks.len() <= i {
@@ -350,6 +475,7 @@ struct Search<'a> {
     opt: &'a Options,
     matcher: Matcher,
     out: Output<'a>,
+    buf: Vec<u8>,
     hits: Vec<usize>,
     index: Option<Index>,
     next_block: usize,
@@ -357,7 +483,7 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn run(&mut self, path: &Path, mut input: impl BufRead) -> io::Result<bool> {
+    fn run(&mut self, path: &Path, mut input: impl Read, is_pipe: bool) -> io::Result<bool> {
         let o = self.opt;
         let label = if path == Path::new("-") {
             b"<stdin>"
@@ -367,7 +493,7 @@ impl Search<'_> {
         if o.files {
             if !o.quiet {
                 self.out.write_all(label)?;
-                writeln!(self.out)?;
+                self.out.write_all(b"\n")?;
             }
             return Ok(true);
         }
@@ -377,32 +503,61 @@ impl Search<'_> {
             o.limit.unwrap_or(usize::MAX)
         };
         let (mut count, mut line, mut first) = (0, 1usize, true);
-        let mut spill = Vec::new();
-        // Keep ordinary reads borrowed. Assemble only a line spanning
-        // buffers, so a literal can straddle any read boundary.
-        while count < limit {
-            let buf = input.fill_buf()?;
-            if buf.is_empty() {
+        let (mut filled, mut used, mut eof) = (0, 0, false);
+        self.buf.truncate(BLOCK_SIZE);
+        while count < limit && !eof {
+            // Carry the incomplete record forward on both cache hits and misses.
+            if used < filled {
+                self.buf.copy_within(used..filled, 0);
+            }
+            filled -= used;
+            used = loop {
+                // Only grow for an individual line spanning the entire buffer.
+                if filled == self.buf.len() {
+                    let next = (2 * filled).min(i32::MAX as usize);
+                    if next == filled {
+                        return Err(io::Error::other("line exceeds 2 GiB"));
+                    }
+                    self.buf.resize(next, 0);
+                }
+                let start = filled;
+                while filled < self.buf.len() {
+                    match input.read(&mut self.buf[filled..]) {
+                        Ok(0) => {
+                            eof = true;
+                            break;
+                        }
+                        Ok(n) => {
+                            filled += n;
+                            if is_pipe {
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                if eof {
+                    break filled;
+                }
+                if let Some(p) = memrchr(b'\n', &self.buf[start..filled]) {
+                    break start + p + 1;
+                }
+            };
+            if used == 0 {
                 break;
             }
-            let used = memrchr(b'\n', buf).map_or(0, |p| p + 1);
-            let block = if used == 0 {
-                spill.clear();
-                input.read_until(b'\n', &mut spill)?;
-                &spill[..]
-            } else {
-                &buf[..used]
-            };
+            let raw = &self.buf[..used];
             if first
                 && matches!(self.out, Output::Staged(_))
-                && (block.starts_with(b"\xfe\xff") || block.starts_with(b"\xff\xfe"))
+                && (raw.starts_with(b"\xfe\xff") || raw.starts_with(b"\xff\xfe"))
             {
                 return Err(invalid("encoded input"));
             }
             let block = if first {
-                block.strip_prefix(b"\xef\xbb\xbf").unwrap_or(block)
+                raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw)
             } else {
-                block
+                raw
             };
             first = false;
             let block_id = self.next_block;
@@ -420,7 +575,6 @@ impl Search<'_> {
                         out.extend_from_slice(&old.output);
                         count += old.count;
                         line = old.next_line;
-                        input.consume(used);
                         continue;
                     }
                     if memchr(0, block).is_some() {
@@ -446,23 +600,20 @@ impl Search<'_> {
                 if !o.quiet && !o.list && !o.count {
                     if self.prefix {
                         self.out.write_all(label)?;
-                        write!(self.out, ":")?;
+                        self.out.write_all(b":")?;
                     }
                     if o.numbers {
                         line += memchr_iter(b'\n', &block[cursor..start]).count();
-                        write!(self.out, "{line}:")?;
+                        self.out.write_decimal(line, b':')?;
                         cursor = start;
                     }
-                    let data = &block[start..];
-                    let end = memchr(b'\n', data).unwrap_or(data.len());
-                    self.out.write_all(&data[..end])?;
-                    writeln!(self.out)?;
+                    self.out.write_line(&block[start..])?;
                 }
                 if count == limit {
                     break;
                 }
             }
-            if o.numbers {
+            if o.numbers && (!eof || self.index.is_some()) {
                 line += memchr_iter(b'\n', &block[cursor..]).count();
             }
             if let (Some(index), Output::Staged(data)) = (&mut self.index, &self.out) {
@@ -475,18 +626,17 @@ impl Search<'_> {
                     count - before,
                 );
             }
-            input.consume(used);
         }
         if count > 0 && !o.quiet {
             if o.list {
                 self.out.write_all(label)?;
-                writeln!(self.out)?;
+                self.out.write_all(b"\n")?;
             } else if o.count {
                 if self.prefix {
                     self.out.write_all(label)?;
-                    write!(self.out, ":")?;
+                    self.out.write_all(b":")?;
                 }
-                writeln!(self.out, "{count}")?;
+                self.out.write_decimal(count, b'\n')?;
             }
         }
         Ok(count > 0)
@@ -494,14 +644,15 @@ impl Search<'_> {
 
     fn visit(&mut self, path: &Path) -> io::Result<bool> {
         if self.opt.files {
-            self.run(path, io::empty())
+            self.run(path, io::empty(), false)
         } else if path == Path::new("-") {
             self.run(
                 path,
-                BufReader::new(File::from(io::stdin().as_fd().try_clone_to_owned()?)),
+                File::from(io::stdin().as_fd().try_clone_to_owned()?),
+                true,
             )
         } else {
-            self.run(path, BufReader::with_capacity(32768, File::open(path)?))
+            self.run(path, File::open(path)?, false)
         }
     }
 }
@@ -549,6 +700,7 @@ fn run(o: Options, compatible: bool, reuse: bool) -> io::Result<u8> {
             .is_ok_and(|m| m.is_file() || m.file_type().is_fifo() || m.file_type().is_socket());
         paths.push(if !o.files && stdin { "-" } else { "." }.into());
     }
+    let mut buffer_len = BLOCK_SIZE;
     let single = if compatible {
         // Never start reading a stream we might have to give back. Let
         // ripgrep diagnose escaped newlines and NULs in every spelling.
@@ -575,6 +727,11 @@ fn run(o: Options, compatible: bool, reuse: bool) -> io::Result<u8> {
         {
             return Ok(DELEGATE);
         }
+        // Use the size only to choose the first allocation. Read to EOF
+        // even if the file grows or the filesystem reports a zero size.
+        if info.is_file() && info.len() < BLOCK_SIZE as u64 {
+            buffer_len = (info.len() as usize + 1).max(8192);
+        }
         info.is_file()
     } else {
         paths.len() == 1 && (paths[0] == Path::new("-") || paths[0].is_file())
@@ -596,14 +753,25 @@ fn run(o: Options, compatible: bool, reuse: bool) -> io::Result<u8> {
         } else {
             Output::Direct(io::BufWriter::new(io::stdout().lock()))
         },
-        hits: vec![],
+        buf: if o.files {
+            Vec::new()
+        } else {
+            vec![0; buffer_len]
+        },
+        hits: Vec::new(),
         next_block: 0,
         prefix,
     };
-    let mut globs = OverrideBuilder::new(".");
-    for glob in &o.globs {
-        globs.add(glob).map_err(invalid)?;
-    }
+    // Validate globs even on explicit files in the prefixed interface.
+    let globs = if o.globs.is_empty() {
+        None
+    } else {
+        let mut builder = OverrideBuilder::new(".");
+        for glob in &o.globs {
+            builder.add(glob).map_err(invalid)?;
+        }
+        Some(builder.build().map_err(invalid)?)
+    };
     let (mut found, mut failed) = (false, false);
     if single {
         found = search.visit(&paths[0])?;
@@ -614,8 +782,10 @@ fn run(o: Options, compatible: bool, reuse: bool) -> io::Result<u8> {
         }
         walk.standard_filters(!o.no_ignore)
             .hidden(!o.hidden)
-            .skip_stdout(true)
-            .overrides(globs.build().map_err(invalid)?);
+            .skip_stdout(true);
+        if let Some(globs) = globs {
+            walk.overrides(globs);
+        }
         if !o.no_ignore {
             walk.add_custom_ignore_filename(".rgignore");
         }
@@ -743,4 +913,10 @@ pub unsafe extern "C" fn squid_search(
         ) as i32
     })
     .unwrap_or(2)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn squid_search_drop() {
+    LAST.set(None);
+    scanner::drop_guest();
 }
