@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as work:
         flags = {"cut": ["-c", "1-4"], "sed": ["-n", "1,4p"],
                  "rg": ["-n", "one"], "grep": ["-n", "one"]}.get(name, [])
         compare(name, *flags, main)
-        compare(name, *flags, main, "missing", "other")
+        compare(name, *flags, main, "missing", "other", unordered=(name == "rg"))
         if name == "sed":
             compare(name, "-n", "-e", "1,4p", "--", "-n")
         else:

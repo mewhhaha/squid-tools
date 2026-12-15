@@ -79,6 +79,18 @@ test-modules: modules
 	SQUID_BUILTINS=1 python3 tests/compare.py
 	SQUID_BUILTINS=1 python3 tests/search.py
 
+PREFIX ?= $(HOME)/.local/share/squid-tools
+.PHONY: install
+install: modules
+	mkdir -p $(PREFIX)/bin $(PREFIX)/modules
+	install -m 755 build/squid-tools $(PREFIX)/bin/squid-tools
+	for tool in $(TOOLS); do ln -sf squid-tools $(PREFIX)/bin/$$tool; done
+	install -m 755 build/rg $(PREFIX)/bin/rg
+	ln -sf rg $(PREFIX)/bin/grep
+	install -m 755 build/modules/sqcore.so $(PREFIX)/modules/sqcore.so
+	install -m 755 build/modules/sqsearch.so $(PREFIX)/modules/sqsearch.so
+	install -m 644 aliases.zsh builtins.zsh $(PREFIX)/
+
 bench-modules: modules
 	python3 -B benchmarks/speed.py $(BENCH_ARGS)
 	python3 -B benchmarks/speed_report.py build/speed.json > build/SPEED.md
