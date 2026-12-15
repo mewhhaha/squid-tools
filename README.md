@@ -26,14 +26,30 @@ rg -n 'header|open_line' src/tools.sq > build/hits.txt
 grep -rn 'open_line' src
 ```
 
-This enables nine native shell builtins for the current shell. Existing shell aliases and functions can still shadow a builtin (for example Oh My Zsh's `grep` alias). Use `whence -w rg` in zsh or `type -t rg` in bash to check. To install to `~/.local/share/squid-tools`, run `make install`. To undo in zsh, start a new shell or run:
+This enables nine native shell builtins for the current shell. Existing shell aliases and functions can still shadow a builtin (for example Oh My Zsh's or `.bashrc`'s `grep` alias). Use `whence -w rg` in zsh or `type -t rg` in bash to check.
+
+To install to `~/.local/share/squid-tools` and load automatically in both interactive shells and non-interactive agent shells (`zsh -lc` and `bash -c` via `BASH_ENV`):
+
+```sh
+make install
+```
+
+```zsh
+# ~/.zshenv (reaches interactive zsh, login zsh -lc, and bash subprocesses via BASH_ENV)
+export BASH_ENV="$HOME/.local/share/squid-tools/aliases.bash"
+if [[ -z ${SQUID_TOOLS_DISABLE-} && -r "$HOME/.local/share/squid-tools/aliases.zsh" ]]; then
+    source "$HOME/.local/share/squid-tools/aliases.zsh" 2>/dev/null || true
+fi
+```
+
+In `~/.bashrc` or `~/.zshrc`, run `unalias grep 2>/dev/null` after your shell framework if an existing `grep` alias shadows the builtin. To undo in zsh, start a new shell or run:
 
 ```zsh
 zmodload -u sqsearch sqcore
 unfunction _squid_tools_original
 ```
 
-In bash, run `enable -d cat head tail cut nl wc sed rg grep`. Set `SQUID_TOOLS_DISABLE=1` to bypass `aliases.bash` (or `BASH_ENV`).
+In bash, run `enable -d cat head tail cut nl wc sed rg grep`. Set `SQUID_TOOLS_DISABLE=1` to bypass loading in either shell.
 
 ### Compatibility
 
@@ -47,7 +63,7 @@ Use GNU Make 4.3+, Clang, Rust with Cargo (edition 2024) and [Squid 0.15.0](http
 
 The zsh modules also require curl, sha256sum, autoconf, awk and the zsh build prerequisites. Make downloads the pinned zsh source archive, verifies its checksum and generates headers locally. To use your own matching generated headers, pass `ZSH_SRC=/path/to/zsh/Src` to Make. The bash modules (`make bash-modules`) use the installed `/usr/include/bash` headers (`BASH_INC=/usr/include/bash`). Use a new shell after rebuilding.
 
-For standalone executables run `make`, then use `build/head`, `build/rg` and so on. The multicall development interface (`build/squid-tools wc -l README.md`) and the prefixed commands loaded by `source ./builtins.zsh` expose the smaller Squid implementations directly. Use the original names for automatic fallback.
+For standalone executables run `make`, then use `build/head`, `build/rg` and so on. The multicall development interface (`build/squid-tools wc -l README.md`) and the prefixed commands loaded by `source ./builtins.zsh` (`sq-*`) or `source ./builtins.bash` (`sq_*`) expose the smaller Squid implementations directly. Use the original names for automatic fallback.
 
 ## Search (`rg` and `grep`)
 
@@ -86,11 +102,11 @@ The prefixed core commands use byte-oriented C-locale semantics. The public comm
 
 [Squid](src/tools.sq) handles line boundaries, counting, numbering, byte selection and line-range slicing. A [C host](src/host.c) parses arguments, opens files and passes blocks of up to 128 KiB through Squid ABI 8. Short `head`, `tail` and `sed` requests start with an 8 KiB read. `wc -l`, `cut` and `sed` borrow read-only input blocks; `cut` can return an unchanged block without copying it, and `sed` returns only the output byte offsets inside the borrowed block. Four 64-bit values carry state between calls, so words and lines can span blocks. `tail` scans regular files backwards and spools pipes to a temporary file only when the first block fills. Linux can move unchanged file data directly through `sendfile`. Squid uses SIMD to find line boundaries, count/skip newlines, copy contiguous ranges for `cut` and pack six-column line numbers for `nl`. Large regular files run concurrently across a fork-safe persistent pthread pool (per-thread warm Wtime guests) for `wc -l`, `cut`, uncached `nl` and high-offset `sed`.
 
-The [zsh modules](src/zsh.c) avoid launching a process per invocation. The host reopens inputs and rebuilds directory walks. Both worker pools verify `getpid()` on dispatch and unload so subshell forks and pipelines remain deadlock-free and `zmodload -u` joins workers cleanly. For repeated regular-file calls to `nl`, `cut`, `wc -l`, `rg` and `grep`, the shell can reuse individual block results only after comparing the actual bytes and relevant incoming state. Search retains one compiled query and reuses a reset Squid instance even when the pattern changes. A changed pattern, format or incoming line number invalidates affected results.
+The [zsh modules](src/zsh.c) and [bash loadable modules](src/bash.c) avoid launching a process per invocation. The host reopens inputs and rebuilds directory walks. In bash, `maybe_make_export_env()` propagates per-command environment assignments (such as `LC_ALL=...` or `RIPGREP_CONFIG_PATH=...`) into both the native path and delegated fallback. Both worker pools verify `getpid()` on dispatch and unload so subshell forks and pipelines remain deadlock-free and `zmodload -u` / `enable -d` join workers cleanly. For repeated regular-file calls to `nl`, `cut`, `wc -l`, `rg` and `grep`, the shell can reuse individual block results only after comparing the actual bytes and relevant incoming state. Search retains one compiled query and reuses a reset Squid instance even when the pattern changes. A changed pattern, format or incoming line number invalidates affected results.
 
 **Data retention** is limited to about 6 MiB of core block data plus 4 MiB of search blocks, including input and output fragments, in shell memory. Pipes are never memoized. To prevent file block retention, run `export SQUID_TOOLS_CACHE=0` before using the tools. Use a fresh shell to discard prior process memory. [Edit checks](tests/reuse.zsh) cover same-size rewrites with restored timestamps, changed flags, parallel large-file paths and fallback after a partial scan.
 
-Run `make test`, `make test-modules` and `make test-bash` with Python 3, zsh, GNU bash, rustfmt, GNU coreutils, GNU `sed`, GNU `grep` and stock ripgrep on your path. The [core tests](tests/compare.py) include binary data, long lines and parallel large-file checks. The [search tests](tests/search.py) cover `rg` and `grep` across pipes, ignores, directory walks, multi-file parallel search, exit codes and large files.
+Run `make test`, `make test-modules` and `make test-bash` with Python 3, zsh, GNU bash, rustfmt, GNU coreutils, GNU `sed`, GNU `grep` and stock ripgrep on your path. The [core tests](tests/compare.py) include binary data, long lines and parallel large-file checks, the [search tests](tests/search.py) cover `rg` and `grep` across pipes, ignores, directory walks, multi-file parallel search, exit codes and large files, the [bash tests](tests/bash.bash) cover `BASH_ENV`, temporary env vars, forks and `enable -d` unloading, and the [compatibility suite](tests/compat.py) runs across standalone CLI, zsh and bash modes.
 
 ## Benchmarks
 
