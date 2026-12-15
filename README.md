@@ -59,7 +59,7 @@ The [compatibility suite](tests/compat.py) checks stdout, stderr and status agai
 
 ### Build requirements
 
-Use GNU Make 4.3+, Clang, Rust with Cargo (edition 2024) and [Squid 0.15.0](https://github.com/mewhhaha/squid-lang/releases) with a `wtime-aot` supporting `--backend c --cdylib`. Set `WTIME_AOT_BIN` to select an executable. The build was tested with [Wtime at 2fe6f48](https://github.com/mewhhaha/wtime/tree/2fe6f4850de0eab6749ca071e729f93364f92e9d).
+Use GNU Make 4.3+, Clang, Rust with Cargo (edition 2024) and [Squid 0.15.0](https://github.com/mewhhaha/squid-lang/releases) with a `wtime-aot` supporting `--backend c --cdylib`. Set `WTIME_AOT_BIN` to select an executable. The build was verified with both Rust [Wtime at 2fe6f48](https://github.com/mewhhaha/wtime/tree/2fe6f4850de0eab6749ca071e729f93364f92e9d) and the Goose `wtime-aot` rewrite at [fe67ebca](https://github.com/mewhhaha/wtime/tree/fe67ebca8e1dbce73d00b117c06db9e77838128d) (all 103 paired workloads matched or beat Rust without reuse, with large-file `wc -l` 30.1% faster).
 
 The zsh modules also require curl, sha256sum, autoconf, awk and the zsh build prerequisites. Make downloads the pinned zsh source archive, verifies its checksum and generates headers locally. To use your own matching generated headers, pass `ZSH_SRC=/path/to/zsh/Src` to Make. The bash modules (`make bash-modules`) use the installed `/usr/include/bash` headers (`BASH_INC=/usr/include/bash`). Use a new shell after rebuilding.
 
