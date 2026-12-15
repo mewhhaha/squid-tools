@@ -3,6 +3,7 @@ CC = clang
 CFLAGS ?= -O3 -march=native
 GUEST_FLAGS = $(CFLAGS) -ffp-contract=off -DWT_LINEAR_MEMORY_NO_THP=1
 ZSH_SRC ?= build/zsh-zsh-5.9.2/Src
+BASH_INC ?= /usr/include/bash
 TOOLS = cat wc head tail nl cut sed
 BINS = $(addprefix build/,$(TOOLS))
 
@@ -46,8 +47,9 @@ clean:
 
 # Optional in-process commands. Use generated headers for the exact shell
 # version. Make the two sets of generated Wtime symbols private.
-.PHONY: modules test-modules bench-modules
+.PHONY: modules bash-modules test-modules test-bash bench-modules
 modules: all build/modules/sqcore.so build/modules/sqsearch.so
+bash-modules: all build/modules/sqcore_bash.so build/modules/sqsearch_bash.so
 
 build/zsh.tar.gz:
 	mkdir -p build
@@ -71,6 +73,17 @@ build/modules/sqsearch.so: src/zsh.c target/release/libsquid_rg.a $(ZSH_SRC)/zsh
 	$(CC) $(MODULE_FLAGS) $(CFLAGS) -DSQUID_SEARCH src/zsh.c target/release/libsquid_rg.a -lm -ldl -lpthread -o $@.tmp
 	mv $@.tmp $@
 
+BASH_FLAGS = -fPIC -shared -Wl,-Bsymbolic,--exclude-libs,ALL -I$(BASH_INC) -I$(BASH_INC)/include -I$(BASH_INC)/builtins
+build/modules/sqcore_bash.so: src/bash.c build/squid-tools Makefile
+	mkdir -p build/modules
+	$(CC) $(BASH_FLAGS) $(GUEST_FLAGS) -DSQUID_MODULE src/bash.c src/host.c build/aot/*.c -lm -lpthread -o $@.tmp
+	mv $@.tmp $@
+
+build/modules/sqsearch_bash.so: src/bash.c target/release/libsquid_rg.a Makefile
+	mkdir -p build/modules
+	$(CC) $(BASH_FLAGS) $(CFLAGS) -DSQUID_SEARCH src/bash.c target/release/libsquid_rg.a -lm -ldl -lpthread -o $@.tmp
+	mv $@.tmp $@
+
 test-modules: modules
 	zsh -f tests/modules.zsh
 	zsh -f tests/reuse.zsh
@@ -79,9 +92,13 @@ test-modules: modules
 	SQUID_BUILTINS=1 python3 tests/compare.py
 	SQUID_BUILTINS=1 python3 tests/search.py
 
+test-bash: bash-modules
+	bash --noprofile --norc tests/bash.bash
+	python3 tests/compat.py --bash
+
 PREFIX ?= $(HOME)/.local/share/squid-tools
 .PHONY: install
-install: modules
+install: modules bash-modules
 	mkdir -p $(PREFIX)/bin $(PREFIX)/modules
 	install -m 755 build/squid-tools $(PREFIX)/bin/squid-tools
 	for tool in $(TOOLS); do ln -sf squid-tools $(PREFIX)/bin/$$tool; done
@@ -89,7 +106,9 @@ install: modules
 	ln -sf rg $(PREFIX)/bin/grep
 	install -m 755 build/modules/sqcore.so $(PREFIX)/modules/sqcore.so
 	install -m 755 build/modules/sqsearch.so $(PREFIX)/modules/sqsearch.so
-	install -m 644 aliases.zsh builtins.zsh $(PREFIX)/
+	install -m 755 build/modules/sqcore_bash.so $(PREFIX)/modules/sqcore_bash.so
+	install -m 755 build/modules/sqsearch_bash.so $(PREFIX)/modules/sqsearch_bash.so
+	install -m 644 aliases.zsh builtins.zsh aliases.bash builtins.bash $(PREFIX)/
 
 bench-modules: modules
 	python3 -B benchmarks/speed.py $(BENCH_ARGS)

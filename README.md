@@ -6,12 +6,15 @@ Small Unix text utilities and a recursive search tool built with [Squid](https:/
 
 ## Use the same command names
 
-Load the optional native modules once in **zsh 5.9.2** on Linux x86-64. Keep GNU coreutils, GNU `sed`, GNU `grep` and ripgrep on your path.
+Load the optional native modules once in **zsh** or **GNU bash** on Linux x86-64. Keep GNU coreutils, GNU `sed`, GNU `grep` and ripgrep on your path.
 
 ```zsh
-make modules
-source ./aliases.zsh
+make modules bash-modules
+source ./aliases.zsh    # in zsh
+source ./aliases.bash   # in GNU bash (or set BASH_ENV for non-interactive bash)
+```
 
+```zsh
 head -n 40 src/tools.sq
 tail -n 10 src/tools.sq
 wc -l src/tools.sq
@@ -23,12 +26,14 @@ rg -n 'header|open_line' src/tools.sq > build/hits.txt
 grep -rn 'open_line' src
 ```
 
-This enables nine zsh builtins for the current shell. Nothing is installed and no startup files are changed. Existing shell aliases and functions can still shadow a builtin. Use `whence -w rg` to check. To undo, start a new shell or run the following.
+This enables nine native shell builtins for the current shell. Existing shell aliases and functions can still shadow a builtin (for example Oh My Zsh's `grep` alias). Use `whence -w rg` in zsh or `type -t rg` in bash to check. To install to `~/.local/share/squid-tools`, run `make install`. To undo in zsh, start a new shell or run:
 
 ```zsh
 zmodload -u sqsearch sqcore
 unfunction _squid_tools_original
 ```
+
+In bash, run `enable -d cat head tail cut nl wc sed rg grep`. Set `SQUID_TOOLS_DISABLE=1` to bypass `aliases.bash` (or `BASH_ENV`).
 
 ### Compatibility
 
@@ -40,7 +45,7 @@ The [compatibility suite](tests/compat.py) checks stdout, stderr and status agai
 
 Use GNU Make 4.3+, Clang, Rust with Cargo (edition 2024) and [Squid 0.15.0](https://github.com/mewhhaha/squid-lang/releases) with a `wtime-aot` supporting `--backend c --cdylib`. Set `WTIME_AOT_BIN` to select an executable. The build was tested with [Wtime at 2fe6f48](https://github.com/mewhhaha/wtime/tree/2fe6f4850de0eab6749ca071e729f93364f92e9d).
 
-The zsh modules also require curl, sha256sum, autoconf, awk and the zsh build prerequisites. Make downloads the pinned zsh source archive, verifies its checksum and generates headers locally. To use your own matching generated headers, pass `ZSH_SRC=/path/to/zsh/Src` to Make. Use a new shell after rebuilding.
+The zsh modules also require curl, sha256sum, autoconf, awk and the zsh build prerequisites. Make downloads the pinned zsh source archive, verifies its checksum and generates headers locally. To use your own matching generated headers, pass `ZSH_SRC=/path/to/zsh/Src` to Make. The bash modules (`make bash-modules`) use the installed `/usr/include/bash` headers (`BASH_INC=/usr/include/bash`). Use a new shell after rebuilding.
 
 For standalone executables run `make`, then use `build/head`, `build/rg` and so on. The multicall development interface (`build/squid-tools wc -l README.md`) and the prefixed commands loaded by `source ./builtins.zsh` expose the smaller Squid implementations directly. Use the original names for automatic fallback.
 
@@ -85,7 +90,7 @@ The [zsh modules](src/zsh.c) avoid launching a process per invocation. The host 
 
 **Data retention** is limited to about 6 MiB of core block data plus 4 MiB of search blocks, including input and output fragments, in shell memory. Pipes are never memoized. To prevent file block retention, run `export SQUID_TOOLS_CACHE=0` before using the tools. Use a fresh shell to discard prior process memory. [Edit checks](tests/reuse.zsh) cover same-size rewrites with restored timestamps, changed flags, parallel large-file paths and fallback after a partial scan.
 
-Run `make test` and `make test-modules` with Python 3, zsh, rustfmt, GNU coreutils, GNU `sed`, GNU `grep` and stock ripgrep on your path. The [core tests](tests/compare.py) include binary data, long lines and parallel large-file checks. The [search tests](tests/search.py) cover `rg` and `grep` across pipes, ignores, directory walks, multi-file parallel search, exit codes and large files.
+Run `make test`, `make test-modules` and `make test-bash` with Python 3, zsh, GNU bash, rustfmt, GNU coreutils, GNU `sed`, GNU `grep` and stock ripgrep on your path. The [core tests](tests/compare.py) include binary data, long lines and parallel large-file checks. The [search tests](tests/search.py) cover `rg` and `grep` across pipes, ignores, directory walks, multi-file parallel search, exit codes and large files.
 
 ## Benchmarks
 

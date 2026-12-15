@@ -8,6 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = "--modules" in sys.argv
+BASH = "--bash" in sys.argv
 count = 0
 
 
@@ -17,12 +18,15 @@ def compare(tool, *args, data=b"", locale="C", unordered=False, **extra):
     env.pop("RIPGREP_CONFIG_PATH", None)
     env.pop("GREP_OPTIONS", None)
     env.pop("POSIXLY_CORRECT", None)
+    env.pop("BASH_ENV", None)
     env.update(extra)
     ref = shutil.which(tool)
     binary = ROOT / "build" / tool
     assert ref and not binary.samefile(ref)
     if MODULE:
         cmd = ["zsh", "-f", "-c", 'source "$0" && "$@"', ROOT / "aliases.zsh", tool]
+    elif BASH:
+        cmd = ["bash", "--noprofile", "--norc", "-c", 'source "$0" && "$@"', ROOT / "aliases.bash", tool]
     else:
         cmd = [binary]
 
@@ -122,4 +126,5 @@ with tempfile.TemporaryDirectory() as work:
     compare("grep", "-nh", "one", main, "other")
     compare("grep", "-rn", "one", ".", unordered=True)
     compare("grep", "ONE", main, GREP_OPTIONS="-i")
-print(f"{count} public command comparisons passed ({'zsh' if MODULE else 'CLI'})")
+mode_label = "zsh" if MODULE else ("bash" if BASH else "CLI")
+print(f"{count} public command comparisons passed ({mode_label})")
