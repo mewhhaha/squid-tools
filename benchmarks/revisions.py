@@ -56,7 +56,7 @@ done
 
 
 def measure(key, tool, args, rounds, mode="direct", unordered=False, alternate=None):
-    if mode == "fallback":
+    if mode == "fallback" or tool not in baseline_tools:
         return None
     data = (HERE / "fixtures/source.sq").read_bytes() if mode == "pipe" else None
 
@@ -120,18 +120,22 @@ opts = parser.parse_args()
 if opts.batch < 1 or opts.batches < 2:
     parser.error("Use a positive batch size and at least two batches")
 roots = [opts.baseline.resolve(), ROOT]
+baseline_tools = set(subprocess.check_output(
+    ["zsh", "-f", "-c", 'source "$0/aliases.zsh"; for t in cat head tail cut nl wc sed rg grep; do '
+     '[[ $(whence -w "$t") == "$t: builtin" ]] && print $t; done; true', roots[0]],
+    text=True, env=env
+).split())
 meta = {"loads": [os.getloadavg()], "batches": opts.batches, "batch": opts.batch,
         "modules": [{name: hashlib.sha256((root / "build/modules" / name).read_bytes()).hexdigest()
                      for name in ("sqcore.so", "sqsearch.so")} for root in roots]}
 with tempfile.TemporaryDirectory(dir=BIN) as folder:
-    rows = run(opts.batches, Path(folder), measure)
-    rows.pop("rg.fallback")
+    rows = {k: v for k, v in run(opts.batches, Path(folder), measure).items() if v is not None}
     for group, a, b in [("literal", "open_line", "header"), ("regex", "^io .*input", "^func .*header")]:
         key = "rg.changing." + group
         rows[key] = measure(key, "rg", ["-n", a, Path(folder) / "medium.sq"], opts.batches, "guard", alternate=b)
 if opts.project:
     rev, cases = run_project(opts.project.resolve(), measure)
     meta["project"] = rev
-    rows.update(cases)
+    rows.update({k: v for k, v in cases.items() if v is not None})
 meta["loads"].append(os.getloadavg())
 opts.out.write_text(json.dumps({"meta": meta, "cases": rows})+"\n")

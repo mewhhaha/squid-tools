@@ -21,10 +21,11 @@ def duration(seconds):
 
 
 def figure(name, tools, columns, footer):
-    svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="960" height="394" '
-           'viewBox="0 0 960 394" role="img" aria-labelledby="heading">',
+    height = 142 + 36 * len(tools)
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="960" height="{height}" '
+           f'viewBox="0 0 960 {height}" role="img" aria-labelledby="heading">',
            f'<title id="heading">{escape(" and ".join(c[0] for c in columns))}</title>',
-           '<rect width="960" height="394" rx="14" fill="#fcf8ee"/>',
+           f'<rect width="960" height="{height}" rx="14" fill="#fcf8ee"/>',
            '<g font-family="DejaVu Sans, sans-serif" fill="#17343a">']
 
     def label(x, y, value, size=17, color=INK, bold=False, anchor="start"):
@@ -47,8 +48,8 @@ def figure(name, tools, columns, footer):
             bar(x + (min(value, 0) - low) * scale, y, abs(value) * scale,
                 color if value >= 0 else ORANGE)
             label(x + 406, y + 14, fmt(value), anchor="end")
-    svg.append('<path d="M23 350 H935" stroke="#cdd4ce"/>')
-    label(23, 378, footer, 16, MUTED)
+    svg.append(f'<path d="M23 {height - 44} H935" stroke="#cdd4ce"/>')
+    label(23, height - 16, footer, 16, MUTED)
     svg.append('</g></svg>')
     (HERE / name).write_text("\n".join(svg) + "\n", encoding="utf-8")
 
@@ -67,7 +68,7 @@ figure("history.svg", sorted(tools, key=calls.get, reverse=True), [
 
 run = json.loads((HERE / "speed.json").read_text())
 samples = {k: v["samples_us"] for k, v in run["cases"].items()}
-eligible = {t: sum(v for k, v in model(t, "medium", usage).items() if k != "rg.fallback")
+eligible = {t: sum(v for k, v in model(t, "medium", usage).items() if not k.endswith(".fallback"))
             for t in tools}
 saved = {t: estimated_seconds(t, "medium", samples) for t in tools}
 setup = median(run["meta"]["load_us"]) * 4478 / 1e6

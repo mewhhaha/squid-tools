@@ -25,6 +25,8 @@ def run_project(project, measure=measure, rounds=100, tree_rounds=40):
                          ("regex", ["-n", r"\b(check|parse)_module\b"])]:
         key = "compiler." + label
         cases[key] = measure(key, "rg", [*flags, project / "compiler-goose/src"], tree_rounds, unordered=True)
+    cases["compiler.grep"] = measure("compiler.grep", "grep", ["-rn", "parse_module", project / "compiler-goose/src"],
+                                     tree_rounds, unordered=True)
     return rev, cases
 
 

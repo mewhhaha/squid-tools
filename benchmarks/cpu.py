@@ -54,5 +54,7 @@ with tempfile.TemporaryDirectory(dir=BIN) as folder:
         cases[tool] = compare(tool, [*args, file])
     for pattern in ("open_line", "left|open_line|lines", r"\b(left|open_line)\b"):
         cases["rg " + pattern] = compare("rg", ["-n", pattern, file])
+    for flag, pattern in (("-n", "open_line"), ("-En", "left|open_line|lines"), ("-En", r"\b(left|open_line)\b")):
+        cases["grep " + pattern] = compare("grep", [flag, pattern, file])
     cases["head.pipe"] = compare("head", TOOLS["head"], "pipe")
 (BIN / "cpu.json").write_text(json.dumps({"batch": BATCH, "cpu_us": cases}, indent=2) + "\n")

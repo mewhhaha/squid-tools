@@ -18,12 +18,14 @@ def model(tool, size, agents):
     result = collections.Counter()
     for agent in agents:
         for shape, n in weights(agent, tool).items():
-            if tool == "rg":
+            if tool in ("rg", "grep"):
                 if shape == "other":
-                    result["rg.fallback"] += n
+                    result[f"{tool}.fallback"] += n
+                elif shape == "pipe":
+                    result[f"{tool}.small.pipe"] += n
                 else:
                     for i in range(3):
-                        result[f"rg.{size}.{shape}.{i}"] += n / 3
+                        result[f"{tool}.{size}.{shape}.{i}"] += n / 3
             elif shape == "pipe":
                 result[f"{tool}.small.pipe"] += n
             elif shape == "file":
@@ -36,5 +38,5 @@ def estimated_seconds(tool, size, samples, candidate=2, agents=usage):
     total = 0.0
     for key, n in model(tool, size, agents).items():
         gain = median(row[0] - row[candidate] for row in samples[key])
-        total += n * (min(gain, 0) if key == "rg.fallback" else gain)
+        total += n * (min(gain, 0) if key.endswith(".fallback") else gain)
     return total / 1e6

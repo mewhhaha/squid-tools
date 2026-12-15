@@ -15,8 +15,9 @@ stats = Path(sys.argv[1])
 sys.path.insert(0, str(stats / "scripts"))
 import collect
 
-tools = {"rg", "head", "tail", "cat", "wc", "nl", "cut"}
+tools = {"rg", "grep", "sed", "head", "tail", "cat", "wc", "nl", "cut"}
 extensions = re.compile(r"\.(?:sq|goose|rs|c|h|cpp|md|py|js|ts|tsx|toml|json|txt|zig|blot|bend|sh|css|html|yaml|yml)$")
+sed_expr_re = re.compile(r"^[1-9]\d*(?:,(?:\$|\+\d+|[1-9]\d*))?p(?:;\s*[1-9]\d*q)?$")
 
 
 def kind(tool, args, piped):
@@ -33,6 +34,113 @@ def kind(tool, args, piped):
                                    not set(w).intersection(r"\.^$*+?()[]{}") for w in words):
             return "literal" if len(words) == 1 else "alternation"
         return "regex"
+    if tool == "grep":
+        # Recognize conservative native grep forms (1 file or pipe without UTF-8 -i/-w).
+        ere = fixed = insensitive = word = False
+        has_e = False
+        patterns = []
+        rest = []
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                rest.extend(args[i + 1:])
+                break
+            if a.startswith("-") and a != "-":
+                if rest:
+                    return "other"
+                if a in ("-e", "-m"):
+                    if i + 1 >= len(args):
+                        return "other"
+                    if a == "-e":
+                        has_e = True
+                        patterns.append(args[i + 1])
+                    elif not args[i + 1].isdigit() or args[i + 1] == "0":
+                        return "other"
+                    i += 2
+                    continue
+                if a.startswith("--"):
+                    return "other"
+                for ch in a[1:]:
+                    if ch == "E":
+                        ere = True
+                    elif ch == "F":
+                        fixed = True
+                    elif ch == "i":
+                        insensitive = True
+                    elif ch == "w":
+                        word = True
+                    elif ch in ("G", "v", "x", "n", "H", "h", "l", "c", "q", "s", "a", "I"):
+                        pass
+                    else:
+                        return "other"
+            else:
+                rest.append(a)
+            i += 1
+        if ere and fixed:
+            return "other"
+        if not has_e:
+            if not rest:
+                return "other"
+            patterns.append(rest.pop(0))
+        if any("\n" in p or "(?" in p for p in patterns):
+            return "other"
+        if not rest and piped and not insensitive and not word:
+            return "pipe"
+        if len(rest) == 1 and not rest[0].startswith("-") and extensions.search(rest[0]):
+            pat = patterns[0]
+            if fixed or (not ere and not set(pat).intersection("^$.*[\\")):
+                return "literal"
+            if ere:
+                words = pat.split("|")
+                if len(words) <= 8 and all(0 < len(w.encode()) <= 255 and
+                                           not set(w).intersection(r"\.^$*+?()[]{}") for w in words):
+                    return "literal" if len(words) == 1 else "alternation"
+            return "regex"
+        return "other"
+    if tool == "sed":
+        if not args:
+            return "other"
+        quiet = False
+        expr = None
+        i = 0
+        while i < len(args) and args[i].startswith("-") and args[i] != "-":
+            a = args[i]
+            if a == "--":
+                i += 1
+                break
+            if a == "-n":
+                quiet = True
+            elif a == "-ne" and i + 1 < len(args):
+                quiet = True
+                expr = args[i + 1]
+                i += 1
+            elif a == "-e" and i + 1 < len(args) and expr is None:
+                expr = args[i + 1]
+                i += 1
+            else:
+                return "other"
+            i += 1
+        if not quiet:
+            return "other"
+        if expr is None:
+            if i >= len(args):
+                return "other"
+            expr = args[i]
+            i += 1
+        if not sed_expr_re.fullmatch(expr):
+            return "other"
+        core_expr = expr.split(";", 1)[0][:-1]
+        if "," in core_expr:
+            lo, hi = core_expr.split(",", 1)
+            if hi.isdigit() and int(hi) < int(lo):
+                return "other"
+        args = args[i:]
+        if not args and piped:
+            return "pipe"
+        if len(args) == 1 and not args[0].startswith("-") and extensions.search(args[0]):
+            return "file"
+        return "other"
     if tool in {"head", "tail"}:
         if args[:1] == ["-n"] and len(args) >= 2 and args[1].isdigit():
             args = args[2:]

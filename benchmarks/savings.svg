@@ -1,60 +1,74 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="394" viewBox="0 0 960 394" role="img" aria-labelledby="heading">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="466" viewBox="0 0 960 466" role="img" aria-labelledby="heading">
 <title id="heading">Estimated calls handled by builtins and Projected command time saved</title>
-<rect width="960" height="394" rx="14" fill="#fcf8ee"/>
+<rect width="960" height="466" rx="14" fill="#fcf8ee"/>
 <g font-family="DejaVu Sans, sans-serif" fill="#17343a">
 <text x="23" y="114" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">rg</text>
-<text x="23" y="150" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">head</text>
-<text x="23" y="186" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">tail</text>
-<text x="23" y="222" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">cat</text>
-<text x="23" y="258" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">cut</text>
-<text x="23" y="294" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">nl</text>
-<text x="23" y="330" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">wc</text>
+<text x="23" y="150" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">sed</text>
+<text x="23" y="186" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">head</text>
+<text x="23" y="222" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">tail</text>
+<text x="23" y="258" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">cat</text>
+<text x="23" y="294" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">cut</text>
+<text x="23" y="330" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">nl</text>
+<text x="23" y="366" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">grep</text>
+<text x="23" y="402" text-anchor="start" font-size="18" font-weight="700" fill="#17343a">wc</text>
 <text x="92" y="32" text-anchor="start" font-size="17" font-weight="400" fill="#476167">Estimated calls handled by builtins</text>
-<text x="92" y="70" text-anchor="start" font-size="31" font-weight="700" fill="#425f9f">696,291</text>
+<text x="92" y="70" text-anchor="start" font-size="31" font-weight="700" fill="#425f9f">1,096,756</text>
 <rect x="92.00" y="100" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="92.00" y="100" width="155.32" height="15" fill="#425f9f"/>
-<text x="498" y="114" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">152,663</text>
+<rect x="92.00" y="100" width="122.89" height="15" fill="#425f9f"/>
+<text x="498" y="114" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">153,103</text>
 <rect x="92.00" y="136" width="294.00" height="15" fill="#e5e6db"/>
 <rect x="92.00" y="136" width="294.00" height="15" fill="#425f9f"/>
-<text x="498" y="150" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">288,976</text>
+<text x="498" y="150" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">366,280</text>
 <rect x="92.00" y="172" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="92.00" y="172" width="86.63" height="15" fill="#425f9f"/>
-<text x="498" y="186" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">85,147</text>
+<rect x="92.00" y="172" width="231.95" height="15" fill="#425f9f"/>
+<text x="498" y="186" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">288,970</text>
 <rect x="92.00" y="208" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="92.00" y="208" width="67.73" height="15" fill="#425f9f"/>
-<text x="498" y="222" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">66,571</text>
+<rect x="92.00" y="208" width="67.99" height="15" fill="#425f9f"/>
+<text x="498" y="222" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">84,702</text>
 <rect x="92.00" y="244" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="92.00" y="244" width="67.31" height="15" fill="#425f9f"/>
-<text x="498" y="258" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">66,155</text>
+<rect x="92.00" y="244" width="53.02" height="15" fill="#425f9f"/>
+<text x="498" y="258" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">66,053</text>
 <rect x="92.00" y="280" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="92.00" y="280" width="28.82" height="15" fill="#425f9f"/>
-<text x="498" y="294" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">28,332</text>
+<rect x="92.00" y="280" width="53.27" height="15" fill="#425f9f"/>
+<text x="498" y="294" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">66,361</text>
 <rect x="92.00" y="316" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="92.00" y="316" width="8.59" height="15" fill="#425f9f"/>
-<text x="498" y="330" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">8,447</text>
+<rect x="92.00" y="316" width="22.74" height="15" fill="#425f9f"/>
+<text x="498" y="330" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">28,332</text>
+<rect x="92.00" y="352" width="294.00" height="15" fill="#e5e6db"/>
+<rect x="92.00" y="352" width="27.67" height="15" fill="#425f9f"/>
+<text x="498" y="366" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">34,467</text>
+<rect x="92.00" y="388" width="294.00" height="15" fill="#e5e6db"/>
+<rect x="92.00" y="388" width="6.81" height="15" fill="#425f9f"/>
+<text x="498" y="402" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">8,487</text>
 <text x="527" y="32" text-anchor="start" font-size="17" font-weight="400" fill="#476167">Projected command time saved</text>
-<text x="527" y="70" text-anchor="start" font-size="31" font-weight="700" fill="#10786f">8m 30s</text>
+<text x="527" y="70" text-anchor="start" font-size="31" font-weight="700" fill="#10786f">11m 17s</text>
 <rect x="527.00" y="100" width="294.00" height="15" fill="#e5e6db"/>
 <rect x="527.00" y="100" width="294.00" height="15" fill="#10786f"/>
-<text x="933" y="114" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">3m 58s</text>
+<text x="933" y="114" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">3m 43s</text>
 <rect x="527.00" y="136" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="136" width="161.14" height="15" fill="#10786f"/>
-<text x="933" y="150" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">2m 11s</text>
+<rect x="527.00" y="136" width="269.26" height="15" fill="#10786f"/>
+<text x="933" y="150" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">3m 24s</text>
 <rect x="527.00" y="172" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="172" width="58.23" height="15" fill="#10786f"/>
-<text x="933" y="186" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">47s</text>
+<rect x="527.00" y="172" width="153.30" height="15" fill="#10786f"/>
+<text x="933" y="186" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">1m 56s</text>
 <rect x="527.00" y="208" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="208" width="44.54" height="15" fill="#10786f"/>
-<text x="933" y="222" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">36s</text>
+<rect x="527.00" y="208" width="46.21" height="15" fill="#10786f"/>
+<text x="933" y="222" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">35s</text>
 <rect x="527.00" y="244" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="244" width="38.77" height="15" fill="#10786f"/>
-<text x="933" y="258" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">31s</text>
+<rect x="527.00" y="244" width="41.64" height="15" fill="#10786f"/>
+<text x="933" y="258" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">32s</text>
 <rect x="527.00" y="280" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="280" width="25.11" height="15" fill="#10786f"/>
-<text x="933" y="294" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">20s</text>
+<rect x="527.00" y="280" width="35.39" height="15" fill="#10786f"/>
+<text x="933" y="294" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">27s</text>
 <rect x="527.00" y="316" width="294.00" height="15" fill="#e5e6db"/>
-<rect x="527.00" y="316" width="8.10" height="15" fill="#10786f"/>
-<text x="933" y="330" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">7s</text>
-<path d="M23 350 H935" stroke="#cdd4ce"/>
-<text x="23" y="378" text-anchor="start" font-size="16" font-weight="400" fill="#476167">60 kB files, small pipes and serial calls. Loading the modules once per session costs another 3.0s.</text>
+<rect x="527.00" y="316" width="23.77" height="15" fill="#10786f"/>
+<text x="933" y="330" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">18s</text>
+<rect x="527.00" y="352" width="294.00" height="15" fill="#e5e6db"/>
+<rect x="527.00" y="352" width="23.17" height="15" fill="#10786f"/>
+<text x="933" y="366" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">18s</text>
+<rect x="527.00" y="388" width="294.00" height="15" fill="#e5e6db"/>
+<rect x="527.00" y="388" width="6.83" height="15" fill="#10786f"/>
+<text x="933" y="402" text-anchor="end" font-size="17" font-weight="400" fill="#17343a">5s</text>
+<path d="M23 422 H935" stroke="#cdd4ce"/>
+<text x="23" y="450" text-anchor="start" font-size="16" font-weight="400" fill="#476167">60 kB files, small pipes and serial calls. Loading the modules once per session costs another 2.1s.</text>
 </g></svg>

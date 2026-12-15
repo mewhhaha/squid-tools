@@ -19,12 +19,13 @@ for var in ("RIPGREP_CONFIG_PATH", "POSIXLY_CORRECT", "SQ_BENCH_MODULE", "SQ_BEN
     env.pop(var, None)
 
 TOOLS = {"head": ["-n", "40"], "tail": ["-n", "40"], "wc": ["-l"],
-         "cat": [], "cut": ["-c", "1-80"], "nl": ["-ba"]}
+         "cat": [], "cut": ["-c", "1-80"], "nl": ["-ba"], "sed": ["-n", "1,40p"]}
 PATTERNS = {
     "literal": ["open_line", "return", "unknown_identifier"],
     "alternation": ["left|open_line|lines", "word_count|fn_name", "start|header"],
     "regex": [r"^func .*U64", r"\b(left|open_line)\b", r"input\[i\]"],
 }
+GREP_FLAGS = {"literal": ["-n"], "alternation": ["-En"], "regex": ["-En"]}
 
 
 def measure(key, tool, args, rounds, mode="direct", unordered=False, *,
@@ -95,14 +96,19 @@ def run(rounds, work, measure=measure):
             for i, pattern in enumerate(pats):
                 key = f"rg.{size}.{group}.{i}"
                 rows[key] = measure(key, "rg", ["-n", pattern, path], reps, "guard")
+                gkey = f"grep.{size}.{group}.{i}"
+                rows[gkey] = measure(gkey, "grep", [*GREP_FLAGS[group], pattern, path], reps, "guard")
         for tool, args in TOOLS.items():
             key = f"{tool}.{size}.file"
             rows[key] = measure(key, tool, [*args, path], reps)
     for tool, args in TOOLS.items():
         rows[f"{tool}.small.pipe"] = measure(f"{tool}.small.pipe", tool, args, rounds, "pipe")
+    rows["grep.small.pipe"] = measure("grep.small.pipe", "grep", ["-v", "open_line"], rounds, "pipe")
     # Include the real wrapper cost of delegating a non-selected option.
     rows["rg.fallback"] = measure("rg.fallback", "rg", ["-C1", "left", work / "small.sq"],
                                   rounds * 3, "fallback")
+    rows["grep.fallback"] = measure("grep.fallback", "grep", ["-C1", "left", work / "small.sq"],
+                                    rounds * 3, "fallback")
     tree = work / "tree"
     tree.mkdir()
     for i in range(256):
@@ -111,6 +117,7 @@ def run(rounds, work, measure=measure):
                         ("count", ["-c", "header"]), ("list", ["-l", "open_line"])]:
         key = f"rg.{label}"
         rows[key] = measure(key, "rg", [*args, tree], rounds, unordered=True)
+    rows["grep.tree"] = measure("grep.tree", "grep", ["-rn", "needle", tree], rounds, unordered=True)
     return rows
 
 
@@ -120,9 +127,10 @@ def metadata(rounds):
                         if s.startswith("model name")),
             "source_bytes": (HERE / "fixtures/source.sq").stat().st_size,
             "versions": {tool: subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
-                         for tool in ("squid", "rg", "wc", "zsh", "rustc", "clang")},
+                         for tool in ("squid", "rg", "grep", "sed", "wc", "zsh", "rustc", "clang")},
             "sha256": {tool: hashlib.sha256(Path(path).read_bytes()).hexdigest() for tool, path in
-                       [("rg", shutil.which("rg")), ("build/rg", BIN / "rg"),
+                       [("rg", shutil.which("rg")), ("grep", shutil.which("grep")),
+                        ("sed", shutil.which("sed")), ("build/rg", BIN / "rg"),
                         ("build/squid-tools", BIN / "squid-tools"), ("fixture", HERE / "fixtures/source.sq")]}}
 
 
