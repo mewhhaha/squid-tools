@@ -100,4 +100,56 @@ with tempfile.TemporaryDirectory() as tmp:
     check(["--sort", "path", "-n", "alpha"])
     check(["--sort", "path", "-n", "alpha", "src/one.sq", "src/other.txt"])
     check(["--sort", "path", "-n", "alpha", "-", "src/other.txt"], b"alpha\n")
-print(f"{cases} ripgrep comparisons passed")
+
+    # Parallel multi-file and large single-file checks for both rg and grep.
+    GREP = ROOT / "build/grep"
+    GREP_REF = shutil.which("grep")
+    assert GREP_REF and not GREP.samefile(GREP_REF), "Put stock grep on PATH"
+
+    def check_grep(args, data=None, expected=None, unordered=False):
+        global cases
+        def output(tool):
+            cmd = [tool, *args]
+            if tool == GREP and os.environ.get("SQUID_BUILTINS"):
+                cmd = ["zsh", "-f", "-c", 'source "$0" && sq-grep "$@"', ROOT / "builtins.zsh", *args]
+            p = subprocess.run(cmd, input=data, capture_output=True, timeout=5,
+                               stdin=subprocess.DEVNULL if data is None else None, env=ENV)
+            if p.returncode > 1 and expected != 2:
+                raise AssertionError((tool, args, p.returncode, p.stderr[:200]))
+            out = sorted(p.stdout.splitlines()) if unordered else p.stdout
+            return p.returncode, out
+
+        baseline, candidate = output(GREP_REF), output(GREP)
+        assert baseline == candidate, (args, len(data or b""), baseline[0], candidate[0],
+                                       baseline[1][:120], candidate[1][:120])
+        if expected is not None:
+            assert baseline[0] == expected
+        cases += 1
+
+    big = Path("big.txt")
+    big.write_bytes((b"alpha line one\nbeta line two\ninput[i] gamma\n") * 20000 + b"last alpha")
+    for pattern in ("alpha", "alpha|gamma", r"^input\[i\]", r"\b(alpha|beta)\b"):
+        check(["-n", pattern, str(big)])
+        check(["-c", pattern, str(big)])
+    for args in (["-n", "alpha"], ["-v", "-n", "beta"], ["-c", "absent"], ["-c", "alpha"],
+                 ["-En", "alpha|gamma"], ["-n", r"alpha\|gamma"], ["-Fn", "input[i]"],
+                 ["-n", r"input\[i\]"], ["-in", "ALPHA"], ["-wn", "alpha"], ["-xn", "last alpha"],
+                 ["-m3", "-n", "alpha"], ["-n", "-e", "alpha", "-e", "gamma"]):
+        check_grep([*args, str(big)])
+    for args in (["alpha"], ["-v", "alpha"], ["-E", "alpha|beta"], ["-F", "a|b"],
+                 ["-c", "absent"], ["-n", "a+"], ["-n", r"a\+"], ["-in", "ALPHA"],
+                 ["-wn", "alpha"], ["-xn", "alpha"], ["-q", "alpha"], ["-l", "alpha"]):
+        check_grep(args, b"alpha\nbeta\na|b\na+\naaa\nAlpha\n_alpha\n")
+    many = []
+    many_dir = Path("many")
+    many_dir.mkdir()
+    for i in range(16):
+        fp = many_dir / f"f{i:02d}.txt"
+        fp.write_text(f"row {i}\n" + ("alpha hit\n" if i % 2 == 0 else "other\n"))
+        many.append(str(fp))
+    check_grep(["-n", "alpha", *many])
+    check_grep(["-rn", "alpha", str(many_dir)], unordered=True)
+    check_grep(["-rc", "alpha", str(many_dir)], unordered=True)
+    check_grep(["-rl", "alpha", str(many_dir)], unordered=True)
+    check_grep(["-rvn", "other", str(many_dir)], unordered=True)
+print(f"{cases} ripgrep and grep comparisons passed")

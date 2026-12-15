@@ -6,5 +6,5 @@
         print -u2 'Squid Tools requires zsh 5.9.2 and make modules'
         return 1
     fi
-    zmodload -F sqcore b:sq-{cat,head,tail,cut,nl,wc} && zmodload -F sqsearch b:sq-rg
+    zmodload -F sqcore b:sq-{cat,head,tail,cut,nl,wc,sed} && zmodload -F sqsearch b:sq-{rg,grep}
 } "${${(%):-%x}:A:h}/build/modules"

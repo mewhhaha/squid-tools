@@ -48,6 +48,8 @@ commands = [
     "cat", "wc", "wc -l", "wc -w", "wc -c", "wc -cl",
     "head", "tail", "nl", "nl -ba", "cut -b1", "cut -b 3-",
     "head -3", "tail -3", "cut -c1-8", "cut -b 2-4", "cut -b 32765-32772",
+    "sed -n 1p", "sed -n 2,4p", "sed -n 2,$p", "sed -n 1,+2p",
+    "sed -n 1,2p;2q", "sed -n 2,5p;3q", "sed -ne 1,3p",
     *(f"{name} -n {n}" for name in ("head", "tail") for n in (0, 1, 2, 100000)),
 ]
 with tempfile.TemporaryDirectory() as tmp:
@@ -57,12 +59,24 @@ with tempfile.TemporaryDirectory() as tmp:
         for command in commands:
             compare(command.split(), data)
             compare([*command.split(), str(path)], b"")
-    # Exercise full SIMD counters and an unfinished range across 128 KiB.
+    # Exercise full SIMD counters, parallel large-file paths, and an unfinished range across 128 KiB.
     path.write_bytes(b"\n" * 131073)
     compare(["wc", "-l", str(path)], b"")
     path.write_bytes(b"x" * 131079 + b"\nlast")
     compare(["cut", "-b1-131075", str(path)], b"")
     compare(["tail", "-n2", str(path)], b"")
+    big = Path(tmp) / "big"
+    big.write_bytes((b"alpha beta gamma\n\n" + b"0123456789" * 10 + b"\n") * 12000 + b"unterminated")
+    compare(["wc", "-l", str(big)], b"")
+    compare(["cut", "-b1-40", str(big)], b"")
+    compare(["nl", str(big)], b"")
+    compare(["nl", "-ba", str(big)], b"")
+    compare(["sed", "-n", "1,40p", str(big)], b"")
+    compare(["sed", "-n", "18000,18040p", str(big)], b"")
+    compare(["sed", "-n", "35995,$p", str(big)], b"")
+    big_delim = Path(tmp) / "big_delim"
+    big_delim.write_bytes(b"line\n" * 60000 + b"\\:\\:\nbody\n" + b"line\n" * 60000)
+    compare(["nl", "-ba", str(big_delim)], b"")
     # Check the transition out of the packed six-digit field, and
     # prefix cuts around SIMD, line, and block boundaries.
     compare(["nl", "-ba"], b"\n" * 1000001 + b"last")
@@ -73,7 +87,8 @@ with tempfile.TemporaryDirectory() as tmp:
     with path.open("ab") as dest:
         p = subprocess.run(candidate("cat", path), stdout=dest, stderr=subprocess.PIPE, timeout=3)
         assert p.returncode == 1 and p.stderr
-    for args in ("cut", "cut -b0", "cut -b2-1", "head -n -3", "wc -z", "tail -n x"):
+    for args in ("cut", "cut -b0", "cut -b2-1", "head -n -3", "wc -z", "tail -n x",
+                 "sed", "sed 1p", "sed -n 0,2p", "sed -n 3,1p", "sed -n s/a/b/"):
         # Test the raw Squid interface separately from GNU delegation.
         raw = candidate(*args.split()) if os.environ.get("SQUID_BUILTINS") else [BIN / "squid-tools", *args.split()]
         p = subprocess.run(raw, input=b"x",

@@ -11,10 +11,11 @@ MODULE = "--modules" in sys.argv
 count = 0
 
 
-def compare(tool, *args, data=b"", locale="C", **extra):
+def compare(tool, *args, data=b"", locale="C", unordered=False, **extra):
     global count
     env = dict(os.environ, LC_ALL=locale)
     env.pop("RIPGREP_CONFIG_PATH", None)
+    env.pop("GREP_OPTIONS", None)
     env.pop("POSIXLY_CORRECT", None)
     env.update(extra)
     ref = shutil.which(tool)
@@ -27,7 +28,8 @@ def compare(tool, *args, data=b"", locale="C", **extra):
 
     def run(prefix):
         p = subprocess.run([*prefix, *args], input=data, capture_output=True, timeout=6, env=env)
-        return p.returncode, p.stdout, p.stderr
+        out = sorted(p.stdout.splitlines()) if unordered else p.stdout
+        return p.returncode, out, p.stderr
 
     a, b = run([tool]), run(cmd)
     if a != b:
@@ -45,13 +47,17 @@ with tempfile.TemporaryDirectory() as work:
     Path("other").write_text("one two\nthree\n")
     Path("binary").write_bytes(b"abc\0\nabc\n")
     Path("utf16").write_bytes("abc\ndef\n".encode("utf-16"))
-    for name in ("head", "tail", "cat", "cut", "nl", "wc", "rg"):
+    for name in ("head", "tail", "cat", "cut", "nl", "wc", "sed", "rg", "grep"):
         for arg in ("--version", "--help", "--no-such-option"):
             compare(name, arg)
-        flags = {"cut": ["-c", "1-4"], "rg": ["-n", "one"]}.get(name, [])
+        flags = {"cut": ["-c", "1-4"], "sed": ["-n", "1,4p"],
+                 "rg": ["-n", "one"], "grep": ["-n", "one"]}.get(name, [])
         compare(name, *flags, main)
         compare(name, *flags, main, "missing", "other")
-        compare(name, *flags, "--", "-n")
+        if name == "sed":
+            compare(name, "-n", "-e", "1,4p", "--", "-n")
+        else:
+            compare(name, *flags, "--", "-n")
         compare(name, *flags, data=data)
         compare(name, *flags, main, locale="C.UTF-8")
     for args in (["-n"], ["-A"], ["-s", "-b"], ["-u"], ["-vE"]):
@@ -87,4 +93,33 @@ with tempfile.TemporaryDirectory() as work:
     compare("rg", "--sort", "path", "--files")
     compare("rg", "--sort", "path", "--files", ".")
     compare("rg", "--sort", "path", "one", ".")
+    for args in (["-n", "2p"], ["-n", "2,4p"], ["-n", "2,$p"], ["-n", "1,+2p"],
+                 ["-n", "1,6p;6q"], ["-n", "0,2p"], ["-n", "4,2p"], ["s/one/ONE/"],
+                 ["-n", "1,2p", "-i"]):
+        compare("sed", *args, main)
+        compare("sed", *args, main, locale="C.UTF-8")
+        if args != ["-n", "1,2p", "-i"]:
+            compare("sed", *args, data=data)
+    for args in (["one"], ["-n", "o|e"], ["-En", "one|two"], ["-n", r"one\|two"],
+                 ["-F", "o.*"], ["-i", "ONE"], ["-v", "one"], ["-vn", "two"],
+                 ["-c", "two"], ["-c", "absent"], ["-l", "one"], ["-q", "miss"],
+                 ["-w", "one"], ["-x", "one"], ["-m1", "one"], ["-m0", "one"],
+                 ["-A1", "one"], ["-C1", "one"], ["-e", "one", "-e", "three"],
+                 ["-H", "one"], ["-h", "one"], ["["], ["-E", "(?i)one"],
+                 ["--color=always", "one"], ["-o", "o"]):
+        compare("grep", *args, main)
+        compare("grep", *args, main, locale="C.UTF-8")
+    for args in (["-n", "one"], ["-v", "one"], ["-E", "one|two"], ["-c", "absent"],
+                 ["-i", "ONE"], ["-w", "one"], ["-F", "🍀"]):
+        compare("grep", *args, data=data)
+        compare("grep", *args, data=data, locale="C.UTF-8")
+    compare("grep", "-n", "abc", "binary")
+    compare("grep", "-an", "abc", "binary")
+    compare("grep", "-In", "abc", "binary")
+    compare("grep", "-n", "abc", data=b"abc\n\0abc\n")
+    compare("grep", "-n", "abc", data=b"abc\xff\n", locale="C.UTF-8")
+    compare("grep", "-n", "one", main, "other")
+    compare("grep", "-nh", "one", main, "other")
+    compare("grep", "-rn", "one", ".", unordered=True)
+    compare("grep", "ONE", main, GREP_OPTIONS="-i")
 print(f"{count} public command comparisons passed ({'zsh' if MODULE else 'CLI'})")

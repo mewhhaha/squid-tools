@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,6 +73,7 @@ static _Noreturn void usage(int status) {
             "  tail [-n COUNT]     last lines (default 10)\n"
             "  nl   [-ba]          number nonempty lines, or all lines\n"
             "  cut  -b/-c N[-M]    select a byte or inclusive range per line\n"
+            "  sed  -n A[,B]p      print a line or inclusive line range\n"
             "With no file or with -, read standard input.\n");
     longjmp(abort_command, status ? status : 3);
 }
@@ -143,6 +145,726 @@ static void clear_transforms(void) {
 }
 #endif
 
+// Fork-safe persistent worker pool for parallel large-file transforms
+// (nl, cut, wc -l, and high-offset sed). Workers never call longjmp.
+enum { MAX_CORE_THREADS = 8, CORE_PAR_MIN = 512 * 1024 };
+
+struct CoreWorker {
+    Guest *guest;
+    uint8_t *buf;
+    uint8_t *out;
+    size_t out_len, out_cap;
+    off_t start, end;
+    uint64_t count, start_line;
+    int has_delim, err;
+};
+
+static struct CoreWorker core_workers[MAX_CORE_THREADS];
+static int par_fd;
+static off_t par_size;
+static uint64_t par_arg0, par_arg1;
+static int par_njobs;
+
+#ifdef SQUID_MODULE
+static pthread_mutex_t core_mu;
+static pthread_cond_t core_work_cv;
+static pthread_cond_t core_done_cv;
+static pid_t core_pid;
+static int core_pool_ready, core_pool_shutdown, core_pool_active, core_pool_total;
+static uint64_t core_pool_epoch;
+static void (*core_pool_fn)(int);
+static pthread_t core_threads[MAX_CORE_THREADS];
+
+static void *core_worker_main(void *arg) {
+    int id = (int)(intptr_t)arg;
+    uint64_t seen = 0;
+    pthread_mutex_lock(&core_mu);
+    for (;;) {
+        while (!core_pool_shutdown && core_pool_epoch == seen)
+            pthread_cond_wait(&core_work_cv, &core_mu);
+        if (core_pool_shutdown) {
+            pthread_mutex_unlock(&core_mu);
+            if (core_workers[id].guest)
+                wtime_aot_drop(core_workers[id].guest);
+            free(core_workers[id].buf);
+            free(core_workers[id].out);
+            memset(&core_workers[id], 0, sizeof core_workers[id]);
+            return NULL;
+        }
+        seen = core_pool_epoch;
+        void (*fn)(int) = id < par_njobs ? core_pool_fn : NULL;
+        pthread_mutex_unlock(&core_mu);
+        if (fn)
+            fn(id);
+        pthread_mutex_lock(&core_mu);
+        if (--core_pool_active == 0)
+            pthread_cond_signal(&core_done_cv);
+    }
+}
+
+static void core_pool_drop(void) {
+    free(core_workers[0].out);
+    core_workers[0].out = NULL;
+    core_workers[0].out_len = core_workers[0].out_cap = 0;
+    if (!core_pool_ready)
+        return;
+    if (core_pid != getpid()) {
+        // Forked child: parent threads do not exist here.
+        core_pool_ready = 0;
+        return;
+    }
+    pthread_mutex_lock(&core_mu);
+    core_pool_shutdown = 1;
+    pthread_cond_broadcast(&core_work_cv);
+    pthread_mutex_unlock(&core_mu);
+    for (int i = 1; i < core_pool_total; ++i)
+        pthread_join(core_threads[i], NULL);
+    pthread_mutex_destroy(&core_mu);
+    pthread_cond_destroy(&core_work_cv);
+    pthread_cond_destroy(&core_done_cv);
+    core_pool_ready = 0;
+    core_pool_shutdown = 0;
+    core_pool_total = 0;
+}
+
+static int core_run_parallel(int want, void (*fn)(int)) {
+    pid_t me = getpid();
+    if (core_pool_ready && core_pid != me) {
+        core_pool_ready = 0;
+        return 0;
+    }
+    if (!core_pool_ready) {
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        int total = ncpu < 2 ? 1 : (ncpu > MAX_CORE_THREADS ? MAX_CORE_THREADS : (int)ncpu);
+        if (total < 2)
+            return 0;
+        pthread_mutex_init(&core_mu, NULL);
+        pthread_cond_init(&core_work_cv, NULL);
+        pthread_cond_init(&core_done_cv, NULL);
+        core_pool_shutdown = 0;
+        core_pool_epoch = 0;
+        core_pool_active = 0;
+        core_pool_total = total;
+        core_pid = me;
+        for (int i = 1; i < total; ++i) {
+            memset(&core_workers[i], 0, sizeof core_workers[i]);
+            core_workers[i].buf = malloc(BLOCK);
+            if (!core_workers[i].buf ||
+                pthread_create(&core_threads[i], NULL, core_worker_main, (void *)(intptr_t)i)) {
+                core_pool_total = i;
+                core_pool_ready = 1;
+                core_pool_drop();
+                return 0;
+            }
+        }
+        core_pool_ready = 1;
+    }
+    int njobs = want < core_pool_total ? want : core_pool_total;
+    if (njobs < 2)
+        return 0;
+    core_workers[0].guest = guest;
+    core_workers[0].buf = buf;
+    pthread_mutex_lock(&core_mu);
+    par_njobs = njobs;
+    core_pool_fn = fn;
+    core_pool_epoch++;
+    core_pool_active = core_pool_total - 1;
+    pthread_cond_broadcast(&core_work_cv);
+    pthread_mutex_unlock(&core_mu);
+    fn(0);
+    pthread_mutex_lock(&core_mu);
+    while (core_pool_active > 0)
+        pthread_cond_wait(&core_done_cv, &core_mu);
+    core_pool_fn = NULL;
+    pthread_mutex_unlock(&core_mu);
+    return njobs;
+}
+#else
+struct CliJob {
+    int id;
+    void (*fn)(int);
+};
+
+static void *cli_worker_main(void *arg) {
+    struct CliJob *job = arg;
+    int id = job->id;
+    job->fn(id);
+    if (core_workers[id].guest) {
+        wtime_aot_drop(core_workers[id].guest);
+        core_workers[id].guest = NULL;
+    }
+    free(core_workers[id].buf);
+    core_workers[id].buf = NULL;
+    return NULL;
+}
+
+static void core_pool_drop(void) {
+    for (int i = 0; i < MAX_CORE_THREADS; ++i) {
+        free(core_workers[i].out);
+        core_workers[i].out = NULL;
+        core_workers[i].out_len = core_workers[i].out_cap = 0;
+    }
+}
+
+static int core_run_parallel(int want, void (*fn)(int)) {
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    int total = ncpu < 2 ? 1 : (ncpu > MAX_CORE_THREADS ? MAX_CORE_THREADS : (int)ncpu);
+    int njobs = want < total ? want : total;
+    if (njobs < 2)
+        return 0;
+    par_njobs = njobs;
+    core_workers[0].guest = guest;
+    core_workers[0].buf = buf;
+    pthread_t th[MAX_CORE_THREADS];
+    struct CliJob jobs[MAX_CORE_THREADS];
+    int spawned = 1;
+    for (int i = 1; i < njobs; ++i) {
+        core_workers[i].guest = NULL;
+        core_workers[i].buf = malloc(BLOCK);
+        jobs[i].id = i;
+        jobs[i].fn = fn;
+        if (!core_workers[i].buf || pthread_create(&th[i], NULL, cli_worker_main, &jobs[i])) {
+            free(core_workers[i].buf);
+            core_workers[i].buf = NULL;
+            break;
+        }
+        spawned++;
+    }
+    if (spawned < njobs) {
+        for (int i = 1; i < spawned; ++i)
+            pthread_join(th[i], NULL);
+        return 0;
+    }
+    fn(0);
+    for (int i = 1; i < njobs; ++i)
+        pthread_join(th[i], NULL);
+    return njobs;
+}
+#endif
+
+static Guest *worker_guest(int id) {
+    if (id == 0)
+        return guest;
+    if (!core_workers[id].guest) {
+        uint8_t trap = 0;
+        core_workers[id].guest = wtime_aot_new(NULL, NULL, 0, &trap);
+    }
+    return core_workers[id].guest;
+}
+
+static int w_call(Guest *g, const char *name, uint64_t arg, uint64_t *res) {
+    uint8_t trap = 0;
+    return wtime_aot_call_export(g, (const uint8_t *)name, strlen(name), arg, res, &trap);
+}
+
+static uint8_t *w_mem(Guest *g, uint64_t off, size_t len) {
+    uint8_t *base = NULL;
+    size_t size = 0;
+    wtime_aot_mem_data(g, &base, &size);
+    if (!base || off > size || len > size - off)
+        return NULL;
+    return base + off;
+}
+
+static ssize_t w_pread(int fd, uint8_t *dst, size_t len, off_t off) {
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = pread(fd, dst + got, len - got, off + (off_t)got);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0)
+            return -1;
+        if (n == 0)
+            break;
+        got += (size_t)n;
+    }
+    return (ssize_t)got;
+}
+
+static int w_find_nl(int fd, off_t size, off_t off, off_t *out) {
+    uint8_t small[256];
+    uint8_t *big = NULL;
+    int first = 1;
+    while (off < size) {
+        uint8_t *p = first ? small : big;
+        size_t cap = first ? sizeof small : 4096;
+        if (!first && !big) {
+            big = malloc(4096);
+            if (!big)
+                return -1;
+            p = big;
+        }
+        first = 0;
+        size_t want = (size_t)(size - off) < cap ? (size_t)(size - off) : cap;
+        ssize_t n = w_pread(fd, p, want, off);
+        if (n < 0) {
+            free(big);
+            return -1;
+        }
+        if (n == 0) {
+            free(big);
+            *out = size;
+            return 0;
+        }
+        uint8_t *nl = memchr(p, '\n', (size_t)n);
+        if (nl) {
+            free(big);
+            *out = off + (nl - p) + 1;
+            return 0;
+        }
+        off += n;
+    }
+    free(big);
+    *out = size;
+    return 0;
+}
+
+static int w_append(struct CoreWorker *w, const uint8_t *src, size_t n) {
+    if (!n)
+        return 0;
+    if (n > SIZE_MAX - w->out_len)
+        return -1;
+    size_t need = w->out_len + n;
+    if (need > w->out_cap) {
+        size_t cap = w->out_cap ? w->out_cap : 65536;
+        while (cap < need) {
+            if (cap > SIZE_MAX / 2) {
+                cap = need;
+                break;
+            }
+            cap *= 2;
+        }
+        uint8_t *next = realloc(w->out, cap);
+        if (!next)
+            return -1;
+        w->out = next;
+        w->out_cap = cap;
+    }
+    memcpy(w->out + w->out_len, src, n);
+    w->out_len += n;
+    return 0;
+}
+
+static int w_line_count_slice(Guest *g, const uint8_t *data, size_t n, uint64_t *lines) {
+    uint64_t st[4] = {*lines, 0, 0, 0};
+    uint32_t len = sizeof st;
+    uint64_t ptr = 0;
+    if (w_call(g, "squid:allocate", (len + 7u) & ~3u, &ptr))
+        return -1;
+    uint8_t *in = w_mem(g, ptr, 4 + len);
+    if (!in)
+        return -1;
+    memcpy(in, &len, 4);
+    memcpy(in + 4, st, sizeof st);
+    if (wtime_aot_bind_ro_memory(g, 1, data, n))
+        return -1;
+    int rc = w_call(g, "line_count", ((uint64_t)n << 32) | ptr, &ptr);
+    if (wtime_aot_unbind_ro_memory(g, 1) || rc)
+        return -1;
+    uint8_t *lp = w_mem(g, ptr, 4);
+    if (!lp)
+        return -1;
+    memcpy(&len, lp, 4);
+    if (len < sizeof st)
+        return -1;
+    uint8_t *out = w_mem(g, ptr + 4, len);
+    if (!out)
+        return -1;
+    memcpy(st, out, sizeof st);
+    uint64_t dummy = 0;
+    if (w_call(g, "squid:finish_invocation", 0, &dummy) || w_call(g, "squid:reset", 0, &dummy))
+        return -1;
+    *lines = st[0];
+    return 0;
+}
+
+static void job_line_count(int id) {
+    struct CoreWorker *w = &core_workers[id];
+    w->err = 0;
+    w->count = 0;
+    w->start = (off_t)((uint64_t)par_size * (uint64_t)id / (uint64_t)par_njobs);
+    w->end = (off_t)((uint64_t)par_size * (uint64_t)(id + 1) / (uint64_t)par_njobs);
+    Guest *g = worker_guest(id);
+    if (!g) {
+        w->err = 1;
+        return;
+    }
+    off_t pos = w->start;
+    uint64_t lines = 0;
+    while (pos < w->end) {
+        size_t want = (size_t)(w->end - pos) > BLOCK ? BLOCK : (size_t)(w->end - pos);
+        ssize_t got = w_pread(par_fd, w->buf, want, pos);
+        if (got < 0) {
+            w->err = 1;
+            return;
+        }
+        if (got == 0)
+            break;
+        if (w_line_count_slice(g, w->buf, (size_t)got, &lines)) {
+            w->err = 1;
+            return;
+        }
+        pos += got;
+    }
+    w->count = lines;
+}
+
+static void job_cut(int id) {
+    struct CoreWorker *w = &core_workers[id];
+    w->err = 0;
+    w->out_len = 0;
+    off_t nom_s = (off_t)((uint64_t)par_size * (uint64_t)id / (uint64_t)par_njobs);
+    off_t nom_e = (off_t)((uint64_t)par_size * (uint64_t)(id + 1) / (uint64_t)par_njobs);
+    if (id == 0)
+        w->start = 0;
+    else if (w_find_nl(par_fd, par_size, nom_s, &w->start)) {
+        w->err = 1;
+        return;
+    }
+    if (id + 1 == par_njobs)
+        w->end = par_size;
+    else if (w_find_nl(par_fd, par_size, nom_e, &w->end)) {
+        w->err = 1;
+        return;
+    }
+    if (w->start >= w->end)
+        return;
+    Guest *g = worker_guest(id);
+    if (!g) {
+        w->err = 1;
+        return;
+    }
+    uint64_t st[4] = {par_arg0, par_arg1, 0, 0};
+    off_t pos = w->start;
+    while (pos < w->end) {
+        size_t want = (size_t)(w->end - pos) > BLOCK ? BLOCK : (size_t)(w->end - pos);
+        ssize_t got = w_pread(par_fd, w->buf, want, pos);
+        if (got < 0) {
+            w->err = 1;
+            return;
+        }
+        if (got == 0)
+            break;
+        uint32_t len = sizeof st;
+        uint64_t ptr = 0;
+        if (w_call(g, "squid:allocate", (len + 7u) & ~3u, &ptr)) {
+            w->err = 1;
+            return;
+        }
+        uint8_t *in = w_mem(g, ptr, 4 + len);
+        if (!in) {
+            w->err = 1;
+            return;
+        }
+        memcpy(in, &len, 4);
+        memcpy(in + 4, st, sizeof st);
+        if (wtime_aot_bind_ro_memory(g, 1, w->buf, (size_t)got)) {
+            w->err = 1;
+            return;
+        }
+        int rc = w_call(g, "cut", ((uint64_t)(size_t)got << 32) | ptr, &ptr);
+        if (wtime_aot_unbind_ro_memory(g, 1) || rc) {
+            w->err = 1;
+            return;
+        }
+        uint8_t *lp = w_mem(g, ptr, 4);
+        if (!lp) {
+            w->err = 1;
+            return;
+        }
+        memcpy(&len, lp, 4);
+        if (len < sizeof st) {
+            w->err = 1;
+            return;
+        }
+        uint8_t *out = w_mem(g, ptr + 4, len);
+        if (!out) {
+            w->err = 1;
+            return;
+        }
+        memcpy(st, out, sizeof st);
+        if (st[3] == 1) {
+            st[3] = 0;
+            if (w_append(w, w->buf, (size_t)got)) {
+                w->err = 1;
+                return;
+            }
+        } else if (w_append(w, out + sizeof st, len - sizeof st)) {
+            w->err = 1;
+            return;
+        }
+        uint64_t dummy = 0;
+        if (w_call(g, "squid:finish_invocation", 0, &dummy) || w_call(g, "squid:reset", 0, &dummy)) {
+            w->err = 1;
+            return;
+        }
+        pos += got;
+    }
+    if (id + 1 == par_njobs && st[2] != 0) {
+        uint8_t lf = '\n';
+        if (w_append(w, &lf, 1))
+            w->err = 1;
+    }
+}
+
+static void job_nl_count(int id) {
+    struct CoreWorker *w = &core_workers[id];
+    w->err = 0;
+    w->count = 0;
+    w->has_delim = 0;
+    off_t nom_s = (off_t)((uint64_t)par_size * (uint64_t)id / (uint64_t)par_njobs);
+    off_t nom_e = (off_t)((uint64_t)par_size * (uint64_t)(id + 1) / (uint64_t)par_njobs);
+    if (id == 0)
+        w->start = 0;
+    else if (w_find_nl(par_fd, par_size, nom_s, &w->start)) {
+        w->err = 1;
+        return;
+    }
+    if (id + 1 == par_njobs)
+        w->end = par_size;
+    else if (w_find_nl(par_fd, par_size, nom_e, &w->end)) {
+        w->err = 1;
+        return;
+    }
+    if (w->start >= w->end)
+        return;
+    Guest *g = (par_arg0 && id + 1 < par_njobs) ? worker_guest(id) : NULL;
+    if (par_arg0 && id + 1 < par_njobs && !g) {
+        w->err = 1;
+        return;
+    }
+    off_t pos = w->start;
+    uint64_t lines = 0;
+    uint8_t prev = '\n';
+    while (pos < w->end) {
+        size_t want = (size_t)(w->end - pos) > BLOCK ? BLOCK : (size_t)(w->end - pos);
+        ssize_t got = w_pread(par_fd, w->buf, want, pos);
+        if (got < 0) {
+            w->err = 1;
+            return;
+        }
+        if (got == 0)
+            break;
+        size_t n = (size_t)got;
+        if ((prev == '\\' && w->buf[0] == ':') || memmem(w->buf, n, "\\:", 2)) {
+            w->has_delim = 1;
+            return;
+        }
+        if (id + 1 < par_njobs) {
+            if (par_arg0) {
+                if (w_line_count_slice(g, w->buf, n, &lines)) {
+                    w->err = 1;
+                    return;
+                }
+            } else {
+                for (size_t i = 0; i < n; ++i) {
+                    uint8_t ch = w->buf[i];
+                    if (prev == '\n' && ch != '\n')
+                        lines++;
+                    prev = ch;
+                }
+            }
+        }
+        prev = w->buf[n - 1];
+        pos += got;
+    }
+    w->count = lines;
+}
+
+static void job_nl_format(int id) {
+    struct CoreWorker *w = &core_workers[id];
+    w->err = 0;
+    w->out_len = 0;
+    if (w->start >= w->end)
+        return;
+    Guest *g = worker_guest(id);
+    if (!g) {
+        w->err = 1;
+        return;
+    }
+    uint64_t st[4] = {w->start_line, par_arg0, 0, 0};
+    off_t pos = w->start;
+    while (pos < w->end) {
+        size_t want = (size_t)(w->end - pos) > BLOCK ? BLOCK : (size_t)(w->end - pos);
+        ssize_t got = w_pread(par_fd, w->buf, want, pos);
+        if (got < 0) {
+            w->err = 1;
+            return;
+        }
+        if (got == 0)
+            break;
+        uint32_t len = sizeof st + (uint32_t)got;
+        uint64_t ptr = 0;
+        if (w_call(g, "squid:allocate", (len + 7u) & ~3u, &ptr)) {
+            w->err = 1;
+            return;
+        }
+        uint8_t *in = w_mem(g, ptr, 4 + len);
+        if (!in) {
+            w->err = 1;
+            return;
+        }
+        memcpy(in, &len, 4);
+        memcpy(in + 4, st, sizeof st);
+        memcpy(in + 4 + sizeof st, w->buf, (size_t)got);
+        if (w_call(g, "nl", ptr, &ptr)) {
+            w->err = 1;
+            return;
+        }
+        uint8_t *lp = w_mem(g, ptr, 4);
+        if (!lp) {
+            w->err = 1;
+            return;
+        }
+        memcpy(&len, lp, 4);
+        if (len < sizeof st) {
+            w->err = 1;
+            return;
+        }
+        uint8_t *out = w_mem(g, ptr + 4, len);
+        if (!out) {
+            w->err = 1;
+            return;
+        }
+        memcpy(st, out, sizeof st);
+        if (w_append(w, out + sizeof st, len - sizeof st)) {
+            w->err = 1;
+            return;
+        }
+        uint64_t dummy = 0;
+        if (w_call(g, "squid:finish_invocation", 0, &dummy) || w_call(g, "squid:reset", 0, &dummy)) {
+            w->err = 1;
+            return;
+        }
+        pos += got;
+    }
+    if (id + 1 == par_njobs && st[2] != 0) {
+        uint8_t lf = '\n';
+        if (w_append(w, &lf, 1))
+            w->err = 1;
+    }
+}
+
+static int parallel_line_count(int fd, off_t size) {
+    int want = (int)(size / (256 * 1024));
+    if (want < 2)
+        want = 2;
+    par_fd = fd;
+    par_size = size;
+    int njobs = core_run_parallel(want, job_line_count);
+    if (!njobs)
+        return 0;
+    uint64_t total = 0;
+    for (int i = 0; i < njobs; ++i) {
+        if (core_workers[i].err)
+            longjmp(abort_command, 1);
+        total += core_workers[i].count;
+    }
+    state[0] = total;
+    return 1;
+}
+
+static void release_par_outputs(int njobs, int keep_small) {
+    for (int i = 0; i < njobs; ++i) {
+        if (!keep_small || core_workers[i].out_cap > 512 * 1024) {
+            free(core_workers[i].out);
+            core_workers[i].out = NULL;
+            core_workers[i].out_cap = 0;
+        }
+        core_workers[i].out_len = 0;
+    }
+}
+
+static int parallel_cut(int fd, off_t size, int keep_small) {
+    int want = (int)(size / (256 * 1024));
+    if (want < 2)
+        want = 2;
+    par_fd = fd;
+    par_size = size;
+    par_arg0 = state[0];
+    par_arg1 = state[1];
+    int njobs = core_run_parallel(want, job_cut);
+    if (!njobs)
+        return 0;
+    for (int i = 0; i < njobs; ++i) {
+        if (core_workers[i].err) {
+            release_par_outputs(njobs, 0);
+            longjmp(abort_command, 1);
+        }
+    }
+    for (int i = 0; i < njobs; ++i) {
+        if (core_workers[i].out_len)
+            write_all(STDOUT_FILENO, core_workers[i].out, core_workers[i].out_len);
+    }
+    release_par_outputs(njobs, keep_small);
+    return 1;
+}
+
+static int parallel_nl(int fd, off_t size, int keep_small) {
+    int want = (int)(size / (256 * 1024));
+    if (want < 2)
+        want = 2;
+    par_fd = fd;
+    par_size = size;
+    par_arg0 = state[1];
+    int njobs = core_run_parallel(want, job_nl_count);
+    if (!njobs)
+        return 0;
+    for (int i = 0; i < njobs; ++i) {
+        if (core_workers[i].err)
+            longjmp(abort_command, 1);
+        if (core_workers[i].has_delim)
+            return 0;
+    }
+    uint64_t acc = 0;
+    for (int i = 0; i < njobs; ++i) {
+        core_workers[i].start_line = acc;
+        acc += core_workers[i].count;
+    }
+    if (!core_run_parallel(njobs, job_nl_format))
+        return 0;
+    for (int i = 0; i < njobs; ++i) {
+        if (core_workers[i].err) {
+            release_par_outputs(njobs, 0);
+            longjmp(abort_command, 1);
+        }
+    }
+    for (int i = 0; i < njobs; ++i) {
+        if (core_workers[i].out_len)
+            write_all(STDOUT_FILENO, core_workers[i].out, core_workers[i].out_len);
+    }
+    release_par_outputs(njobs, keep_small);
+    return 1;
+}
+
+static void parallel_sed_skip(int fd, off_t size) {
+    int want = (int)(size / (256 * 1024));
+    if (want < 2)
+        want = 2;
+    par_fd = fd;
+    par_size = size;
+    int njobs = core_run_parallel(want, job_line_count);
+    if (!njobs)
+        return;
+    for (int i = 0; i < njobs; ++i) {
+        if (core_workers[i].err)
+            longjmp(abort_command, 1);
+    }
+    off_t seek_pos = 0;
+    for (int i = 0; i < njobs; ++i) {
+        if (state[0] >= core_workers[i].count) {
+            state[0] -= core_workers[i].count;
+            seek_pos = core_workers[i].end;
+        } else {
+            break;
+        }
+    }
+    if (seek_pos > 0 && lseek(fd, seek_pos, SEEK_SET) < 0)
+        fail("seek");
+}
+
+static int sed_open_out;
+
 // Each array has a four-byte length followed by the header and payload.
 // Guest calls can move memory, so reacquire the pointer after every call.
 static void process_buf(const char *name, const uint8_t *data, size_t n) {
@@ -169,7 +891,8 @@ static void process_buf(const char *name, const uint8_t *data, size_t n) {
     }
 #endif
     int cut = !strcmp(name, "cut");
-    int borrow = cut || !strcmp(name, "line_count");
+    int is_sed = !strcmp(name, "sed");
+    int borrow = cut || is_sed || !strcmp(name, "line_count");
     uint32_t len = sizeof state + (borrow ? 0 : n);
     uint64_t ptr = call("squid:allocate", (len + 7u) & ~3u);
     uint8_t *in = memory(ptr, 4 + len);
@@ -201,6 +924,15 @@ static void process_buf(const char *name, const uint8_t *data, size_t n) {
     if (passthrough) {
         state[3] = 0;
         write_all(STDOUT_FILENO, data, n);
+    } else if (is_sed) {
+        if (state[2] > state[3] || state[3] > n) {
+            dprintf(STDERR_FILENO, "Invalid Squid sed slice\n");
+            longjmp(abort_command, 1);
+        }
+        if (state[3] > state[2]) {
+            write_all(STDOUT_FILENO, data + state[2], state[3] - state[2]);
+            sed_open_out = data[state[3] - 1] != '\n';
+        }
     } else {
         write_all(STDOUT_FILENO, out + sizeof state, len - sizeof state);
     }
@@ -244,7 +976,7 @@ static void ascii_cut(int fd, off_t size) {
     process("cut", 0);
 }
 
-static void stream(int fd, const char *name) {
+static void stream(int fd, const char *name, int is_pipe, int early_quit) {
     // Let Linux move unchanged bytes directly when the fd pair allows
     // it. Unsupported pairs retain the ordinary Squid stream path.
     if (!strcmp(name, "cat")) {
@@ -256,8 +988,13 @@ static void stream(int fd, const char *name) {
                 break;
         }
     }
+    int is_sed = !strcmp(name, "sed");
+    sed_open_out = 0;
     // Short prefix and suffix requests usually fit in one small read.
-    size_t block_size = !strcmp(name, "head") && state[0] <= 256 ? WINDOW : BLOCK;
+    size_t block_size = ((!strcmp(name, "head") && state[0] <= 256) ||
+                         (is_sed && state[0] < 256 && state[1] <= 256 - state[0]))
+                            ? WINDOW
+                            : BLOCK;
     size_t held = 0;
     for (;;) {
         size_t got = read_block(fd, buf + held, block_size - held);
@@ -281,8 +1018,18 @@ static void stream(int fd, const char *name) {
             process(name, n);
         if (held)
             memmove(buf, buf + n, held);
-        if (!n || (!strcmp(name, "head") && !state[0]))
+        if (!n || (!strcmp(name, "head") && !state[0])) {
+            if (!n && is_sed && early_quit && state[1] == 1 && sed_open_out)
+                write_all(STDOUT_FILENO, (const uint8_t *)"\n", 1);
             break;
+        }
+        if (is_sed && !state[1]) {
+            if (!is_pipe || early_quit)
+                break;
+            while (read_block(fd, buf, BLOCK))
+                ;
+            break;
+        }
     }
 }
 
@@ -341,7 +1088,84 @@ static void tail(int fd) {
     }
     if (lseek(fd, pos + state[2], SEEK_SET) < 0)
         fail("seek");
-    stream(fd, "cat");
+    stream(fd, "cat", 0, 0);
+}
+
+static int parse_u64(const char *s, const char **end, uint64_t *out) {
+    if (*s < '0' || *s > '9')
+        return 0;
+    errno = 0;
+    char *stop = NULL;
+    uint64_t n = strtoull(s, &stop, 10);
+    if (errno || stop == s)
+        return 0;
+    *end = stop;
+    *out = n;
+    return 1;
+}
+
+// Accept pure line-range prints: Ap, A,Bp, A,$p, A,+Np, and optional ;Cq.
+// quit_mode: 0 = no quit (drain pipes), 1 = quit at last, 2 = quit after last (files only).
+static int parse_sed_expr(const char *p, uint64_t *first, uint64_t *last, int *quit_mode) {
+    uint64_t a = 0, b = 0;
+    if (!parse_u64(p, &p, &a) || a == 0)
+        return 0;
+    if (*p == 'p') {
+        p++;
+        b = a;
+    } else if (*p == ',') {
+        p++;
+        if (*p == '$') {
+            p++;
+            if (*p != 'p')
+                return 0;
+            p++;
+            b = UINT64_MAX;
+        } else if (*p == '+') {
+            uint64_t delta = 0;
+            p++;
+            if (!parse_u64(p, &p, &delta) || delta >= UINT64_MAX - a || *p != 'p')
+                return 0;
+            p++;
+            b = a + delta;
+        } else {
+            if (!parse_u64(p, &p, &b) || b < a || b == UINT64_MAX || *p != 'p')
+                return 0;
+            p++;
+        }
+    } else {
+        return 0;
+    }
+    *quit_mode = 0;
+    if (*p == ';') {
+        uint64_t q = 0;
+        p++;
+        while (*p == ' ')
+            p++;
+        if (!parse_u64(p, &p, &q) || q == 0 || *p != 'q')
+            return 0;
+        p++;
+        if (b == UINT64_MAX) {
+            if (q < a)
+                return 0;
+            b = q;
+            *quit_mode = 1;
+        } else if (q == b) {
+            *quit_mode = 1;
+        } else if (q > b) {
+            *quit_mode = 2;
+        } else if (q >= a) {
+            b = q;
+            *quit_mode = 1;
+        } else {
+            return 0;
+        }
+    }
+    if (*p != '\0')
+        return 0;
+    *first = a;
+    *last = b;
+    return 1;
 }
 
 static uint64_t decimal(const char *s, char **end) {
@@ -367,7 +1191,8 @@ static int run(int argc, char **argv) {
     int is_cat = !strcmp(name, "cat"), is_wc = !strcmp(name, "wc");
     int lines = !strcmp(name, "head") || !strcmp(name, "tail");
     int is_cut = !strcmp(name, "cut"), is_nl = !strcmp(name, "nl");
-    if (!(is_cat || is_wc || lines || is_cut || is_nl))
+    int is_sed = !strcmp(name, "sed");
+    if (!(is_cat || is_wc || lines || is_cut || is_nl || is_sed))
         usage(2);
     if (lines)
         state[0] = 10;
@@ -382,16 +1207,45 @@ static int run(int argc, char **argv) {
     }
     // Local option parsing keeps the shell's getopt state untouched.
     unsigned flags = 0;
-    int chars = 0;
+    int chars = 0, saw_end_opts = 0;
+    int sed_quiet = 0, sed_quit_mode = 0;
+    const char *sed_expr = NULL;
     while (index < argc && argv[index][0] == '-' && argv[index][1]) {
         const char *arg = argv[index++] + 1;
-        if (!strcmp(arg, "-"))
+        if (!strcmp(arg, "-")) {
+            saw_end_opts = 1;
             break;
+        }
         if (is_wc) {
             for (; *arg; ++arg) {
                 if (*arg != 'l' && *arg != 'w' && *arg != 'c')
                     usage(2);
                 flags |= *arg == 'l' ? 1 : *arg == 'w' ? 2 : 4;
+            }
+            continue;
+        }
+        if (is_sed) {
+            if (!strcmp(arg, "-quiet") || !strcmp(arg, "-silent")) {
+                sed_quiet = 1;
+                continue;
+            }
+            for (; *arg; ++arg) {
+                if (*arg == 'n') {
+                    sed_quiet = 1;
+                } else if (*arg == 'e') {
+                    if (sed_expr)
+                        usage(2);
+                    if (arg[1]) {
+                        sed_expr = arg + 1;
+                    } else {
+                        if (index >= argc)
+                            usage(2);
+                        sed_expr = argv[index++];
+                    }
+                    break;
+                } else {
+                    usage(2);
+                }
             }
             continue;
         }
@@ -425,6 +1279,22 @@ static int run(int argc, char **argv) {
         } else
             usage(2);
     }
+    if (is_sed) {
+        if (!sed_quiet)
+            usage(2);
+        if (!sed_expr) {
+            if (index >= argc)
+                usage(2);
+            sed_expr = argv[index++];
+        }
+        if (!saw_end_opts && index < argc && argv[index][0] == '-' && argv[index][1])
+            usage(2);
+        uint64_t first = 0, last = 0;
+        if (!parse_sed_expr(sed_expr, &first, &last, &sed_quit_mode))
+            usage(2);
+        state[0] = first - 1;
+        state[1] = last == UINT64_MAX ? UINT64_MAX : (last - first + 1);
+    }
     if ((!is_cat && argc - index > 1) || (is_cut && !state[0]))
         usage(2);
     if (is_wc && flags == 1)
@@ -434,7 +1304,7 @@ static int run(int argc, char **argv) {
             delegate();
         if (is_wc && flags != 1 && flags != 4)
             delegate();
-        if (chars) {
+        if (chars || is_sed) {
             const char *locale = ctype_locale();
             if (!strcmp(locale, "C") || !strcmp(locale, "POSIX"))
                 chars = 0;
@@ -486,6 +1356,8 @@ static int run(int argc, char **argv) {
         }
         if (compatible && use_stdin && !S_ISFIFO(source.st_mode))
             delegate();
+        if (is_sed && use_stdin && sed_quit_mode == 2)
+            usage(2);
         if (S_ISREG(source.st_mode) && source.st_dev == dest.st_dev &&
             source.st_ino == dest.st_ino) {
             if (compatible)
@@ -503,18 +1375,52 @@ static int run(int argc, char **argv) {
                 slot = 0;
         }
 #endif
+        int reg = !use_stdin && S_ISREG(source.st_mode);
+        int cache_enabled = 0, uncached = 1;
+#ifdef SQUID_MODULE
+        cache_enabled = slot < SLOTS;
+        uncached = !cache_enabled || source.st_size > 6 * 1024 * 1024;
+#endif
         if (compatible && chars) {
             if (use_stdin)
                 delegate();
             ascii_cut(fd, source.st_size);
-        } else if (is_wc && flags == 4 && !use_stdin && S_ISREG(source.st_mode) &&
-                   source.st_size > 0) {
+        } else if (is_wc && flags == 4 && reg && source.st_size > 0) {
             state[2] = source.st_size;
+        } else if (is_nl && reg && uncached &&
+                   source.st_size >=
+#ifdef SQUID_MODULE
+                       CORE_PAR_MIN
+#else
+                       2 * 1024 * 1024
+#endif
+                   && parallel_nl(fd, source.st_size, cache_enabled)) {
+            ;
+        } else if (is_cut && reg &&
+                   source.st_size >=
+#ifdef SQUID_MODULE
+                       (uncached ? CORE_PAR_MIN : 1024 * 1024)
+#else
+                       4 * 1024 * 1024
+#endif
+                   && parallel_cut(fd, source.st_size, cache_enabled)) {
+            ;
+        } else if (is_wc && flags == 1 && reg &&
+                   source.st_size >=
+#ifdef SQUID_MODULE
+                       1024 * 1024
+#else
+                       4 * 1024 * 1024
+#endif
+                   && parallel_line_count(fd, source.st_size)) {
+            ;
         } else if (!lines || state[0]) {
+            if (is_sed && reg && source.st_size >= 1024 * 1024 && state[0] >= 8000)
+                parallel_sed_skip(fd, source.st_size);
             if (!strcmp(name, "tail"))
                 tail(fd);
             else
-                stream(fd, name);
+                stream(fd, name, !reg, sed_quit_mode == 1);
         }
         if (!use_stdin) {
             close(fd);
@@ -551,6 +1457,7 @@ static int run(int argc, char **argv) {
 }
 
 void squid_core_drop(void) {
+    core_pool_drop();
 #ifdef SQUID_MODULE
     clear_transforms();
 #endif

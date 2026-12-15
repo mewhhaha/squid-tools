@@ -3,16 +3,19 @@ CC = clang
 CFLAGS ?= -O3 -march=native
 GUEST_FLAGS = $(CFLAGS) -ffp-contract=off -DWT_LINEAR_MEMORY_NO_THP=1
 ZSH_SRC ?= build/zsh-zsh-5.9.2/Src
-TOOLS = cat wc head tail nl cut
+TOOLS = cat wc head tail nl cut sed
 BINS = $(addprefix build/,$(TOOLS))
 
 .PHONY: all clean test bench
-all: $(BINS) build/rg
+all: $(BINS) build/rg build/grep
 
-build/rg target/release/libsquid_rg.a &: src/main.rs src/search.sq src/scanner.rs src/rg.rs Cargo.toml Cargo.lock build.rs
+build/rg target/release/libsquid_rg.a &: src/main.rs src/search.sq src/scanner.rs src/pool.rs src/rg.rs Cargo.toml Cargo.lock build.rs
 	mkdir -p build
 	SQUID=$(SQUID) CC=$(CC) CFLAGS="$(CFLAGS)" cargo build --locked --release
 	cp target/release/rg build/rg
+
+build/grep: build/rg
+	ln -sf rg $@
 
 build/tools.wasm: src/tools.sq
 	mkdir -p build
@@ -21,7 +24,7 @@ build/tools.wasm: src/tools.sq
 build/squid-tools: build/tools.wasm src/host.c Makefile
 	rm -rf build/aot
 	$(SQUID) aot $< --backend c --cdylib -o build/aot
-	$(CC) $(GUEST_FLAGS) -Ibuild/aot src/host.c build/aot/*.c -lm -o $@
+	$(CC) $(GUEST_FLAGS) -Ibuild/aot src/host.c build/aot/*.c -lm -lpthread -o $@
 
 $(BINS): build/squid-tools
 	ln -sf squid-tools $@
@@ -60,7 +63,7 @@ build/zsh-zsh-5.9.2/Src/zsh.mdh: build/zsh.tar.gz
 MODULE_FLAGS = -fPIC -shared -Wl,-Bsymbolic,--exclude-libs,ALL -I$(ZSH_SRC)
 build/modules/sqcore.so: src/zsh.c build/squid-tools $(ZSH_SRC)/zsh.mdh Makefile
 	mkdir -p build/modules
-	$(CC) $(MODULE_FLAGS) $(GUEST_FLAGS) -DSQUID_MODULE src/zsh.c src/host.c build/aot/*.c -lm -o $@.tmp
+	$(CC) $(MODULE_FLAGS) $(GUEST_FLAGS) -DSQUID_MODULE src/zsh.c src/host.c build/aot/*.c -lm -lpthread -o $@.tmp
 	mv $@.tmp $@
 
 build/modules/sqsearch.so: src/zsh.c target/release/libsquid_rg.a $(ZSH_SRC)/zsh.mdh Makefile

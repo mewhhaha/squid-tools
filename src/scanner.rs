@@ -79,6 +79,7 @@ pub fn drop_guest() {
     GUEST.take();
 }
 
+#[derive(Clone)]
 pub struct Scanner {
     packet: Vec<u8>,
     sorted: bool,
@@ -99,7 +100,7 @@ impl Scanner {
         }
     }
 
-    pub fn scan(&mut self, input: &[u8], hits: &mut Vec<usize>) -> io::Result<()> {
+    pub fn scan(&self, input: &[u8], hits: &mut Vec<usize>) -> io::Result<()> {
         if input.len() > i32::MAX as usize {
             return Err(io::Error::other("line exceeds 2 GiB"));
         }

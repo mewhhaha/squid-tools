@@ -63,9 +63,9 @@ static int invoke(char *name, char **args, Options opts, int id) {
         BUILTIN(name, BINF_HANDLES_OPTS, invoke, 0, -1, 1, NULL, NULL)
 static struct builtin tools[] = {
 #ifdef SQUID_SEARCH
-    TOOL("rg"),
+    TOOL("rg"), TOOL("grep"),
 #else
-    TOOL("cat"), TOOL("head"), TOOL("tail"), TOOL("cut"), TOOL("nl"), TOOL("wc"),
+    TOOL("cat"), TOOL("head"), TOOL("tail"), TOOL("cut"), TOOL("nl"), TOOL("wc"), TOOL("sed"),
 #endif
 };
 static struct features features = {.bn_list = tools, .bn_size = sizeof(tools) / sizeof(*tools)};

@@ -21,7 +21,7 @@ function write_data {
 }
 write_data $'a\nb\n'
 touch -r "$file" "$work/time"
-for tool in 'nl -ba' 'cut -b1-10' 'wc -l' 'rg -n match'; do
+for tool in 'nl -ba' 'cut -b1-10' 'wc -l' 'rg -n match' 'grep -n match'; do
     write_data $'a\nb\n'
     compare ${=tool} "$file"
     compare ${=tool} "$file"
@@ -65,4 +65,15 @@ wc -l "$file" >/dev/null
 nl "$work/other" >/dev/null
 python3 -c 'import sys; open(sys.argv[1], "r+b").write(b"\n" * 131072)' "$work/other"
 compare nl "$work/other"
+# Exercise parallel large-file paths across cache toggles and same-size edits.
+export SQUID_TOOLS_CACHE=0
+compare wc -l "$file"
+compare cut -b1-10 "$work/other"
+compare nl -ba "$work/other"
+compare sed -n 40000,40020p "$work/other"
+compare rg -n a "$work/other"
+compare grep -n a "$work/other"
+export SQUID_TOOLS_CACHE=1
+compare wc -l "$file"
+compare cut -b1-10 "$work/other"
 print 'same-shell edit and fallback checks passed'

@@ -5,5 +5,5 @@ function _squid_tools_original {
     command "$@"
 }
 source "${${(%):-%x}:A:h}/builtins.zsh" &&
-    zmodload -F sqcore b:cat b:head b:tail b:cut b:nl b:wc &&
-    zmodload -F sqsearch b:rg
+    zmodload -F sqcore b:cat b:head b:tail b:cut b:nl b:wc b:sed &&
+    zmodload -F sqsearch b:rg b:grep
