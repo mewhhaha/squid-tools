@@ -84,6 +84,15 @@ with tempfile.TemporaryDirectory() as tmp:
     compare(["sed", "-n", "1,40p", str(big)], b"")
     compare(["sed", "-n", "18000,18040p", str(big)], b"")
     compare(["sed", "-n", "35995,$p", str(big)], b"")
+    # The last nonempty range can belong to an earlier worker.
+    big.write_bytes(b"first\n" + b"x" * (4 << 20))
+    compare(["cut", "-b1-64", str(big)], b"")
+    compare(["cut", "-b5000000-", str(big)], b"")
+    compare(["nl", "-ba", str(big)], b"")
+    with big.open("ab") as dest:
+        dest.write(b"\n")
+    compare(["cut", "-b1-64", str(big)], b"")
+    compare(["nl", str(big)], b"")
     big_delim = Path(tmp) / "big_delim"
     big_delim.write_bytes(b"line\n" * 60000 + b"\\:\\:\nbody\n" + b"line\n" * 60000)
     compare(["nl", "-ba", str(big_delim)], b"")

@@ -408,8 +408,8 @@ static int w_find_nl(int fd, off_t size, off_t off, off_t *out) {
         }
         uint8_t *nl = memchr(p, '\n', (size_t)n);
         if (nl) {
-            free(big);
             *out = off + (nl - p) + 1;
+            free(big);
             return 0;
         }
         off += n;
@@ -509,25 +509,32 @@ static void job_line_count(int id) {
     w->count = lines;
 }
 
+static int w_line_range(struct CoreWorker *w, int id) {
+    off_t start = (off_t)((uint64_t)par_size * id / par_njobs);
+    off_t end = (off_t)((uint64_t)par_size * (id + 1) / par_njobs);
+    w->start = 0;
+    w->end = par_size;
+    if ((id && w_find_nl(par_fd, par_size, start, &w->start)) ||
+        (id + 1 < par_njobs && w_find_nl(par_fd, par_size, end, &w->end))) {
+        w->err = 1;
+        return 0;
+    }
+    return w->start < w->end;
+}
+
+// A long final line can leave several later workers with empty ranges.
+// The worker that actually consumed the unterminated line adds its LF.
+static void w_finish_line(struct CoreWorker *w, uint64_t open_line) {
+    const uint8_t lf = '\n';
+    if (w->end == par_size && open_line && w_append(w, &lf, 1))
+        w->err = 1;
+}
+
 static void job_cut(int id) {
     struct CoreWorker *w = &core_workers[id];
     w->err = 0;
     w->out_len = 0;
-    off_t nom_s = (off_t)((uint64_t)par_size * (uint64_t)id / (uint64_t)par_njobs);
-    off_t nom_e = (off_t)((uint64_t)par_size * (uint64_t)(id + 1) / (uint64_t)par_njobs);
-    if (id == 0)
-        w->start = 0;
-    else if (w_find_nl(par_fd, par_size, nom_s, &w->start)) {
-        w->err = 1;
-        return;
-    }
-    if (id + 1 == par_njobs)
-        w->end = par_size;
-    else if (w_find_nl(par_fd, par_size, nom_e, &w->end)) {
-        w->err = 1;
-        return;
-    }
-    if (w->start >= w->end)
+    if (!w_line_range(w, id))
         return;
     Guest *g = worker_guest(id);
     if (!g) {
@@ -600,11 +607,7 @@ static void job_cut(int id) {
         }
         pos += got;
     }
-    if (id + 1 == par_njobs && st[2] != 0) {
-        uint8_t lf = '\n';
-        if (w_append(w, &lf, 1))
-            w->err = 1;
-    }
+    w_finish_line(w, st[2]);
 }
 
 static void job_nl_count(int id) {
@@ -612,21 +615,7 @@ static void job_nl_count(int id) {
     w->err = 0;
     w->count = 0;
     w->has_delim = 0;
-    off_t nom_s = (off_t)((uint64_t)par_size * (uint64_t)id / (uint64_t)par_njobs);
-    off_t nom_e = (off_t)((uint64_t)par_size * (uint64_t)(id + 1) / (uint64_t)par_njobs);
-    if (id == 0)
-        w->start = 0;
-    else if (w_find_nl(par_fd, par_size, nom_s, &w->start)) {
-        w->err = 1;
-        return;
-    }
-    if (id + 1 == par_njobs)
-        w->end = par_size;
-    else if (w_find_nl(par_fd, par_size, nom_e, &w->end)) {
-        w->err = 1;
-        return;
-    }
-    if (w->start >= w->end)
+    if (!w_line_range(w, id))
         return;
     Guest *g = (par_arg0 && id + 1 < par_njobs) ? worker_guest(id) : NULL;
     if (par_arg0 && id + 1 < par_njobs && !g) {
@@ -738,11 +727,7 @@ static void job_nl_format(int id) {
         }
         pos += got;
     }
-    if (id + 1 == par_njobs && st[2] != 0) {
-        uint8_t lf = '\n';
-        if (w_append(w, &lf, 1))
-            w->err = 1;
-    }
+    w_finish_line(w, st[2]);
 }
 
 static int parallel_line_count(int fd, off_t size) {
