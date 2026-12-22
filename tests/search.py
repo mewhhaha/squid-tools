@@ -66,6 +66,15 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_bytes(block)
     for pattern in ("aba", "aba|ba", "abz|aba|ba", "aba|aba|ba|a", "y" * 255 + "|a"):
         check(["-n", pattern, str(path)])
+    # The reverse LF search must select the closest of several newlines.
+    # Overlapping literals and repeated hits still produce a single row.
+    for offset in (0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65):
+        prefix = b"." * offset
+        data = (b"\n\n" + prefix + b"ababa aba\n\nz\n" +
+                prefix + b"ba\n" + prefix + b"aba")
+        path.write_bytes(data)
+        check(["-n", "aba|ba", str(path)])
+        check(["-n", "aba"], data)
     # Block scans must agree with line-by-line matching, including empty
     # records, escaped punctuation and end anchors on an unterminated line.
     path.write_bytes(b"foo\n\nbar\n[ab]\n" * 12000 + b"foo")
