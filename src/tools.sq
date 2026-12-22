@@ -80,11 +80,8 @@ io wc (input: #[U8]): #[U8] =>
 io head (input: #[U8]): #[U8] =>
   if input.length < start:
     return @panic "invalid head block"
-  let (end, left) = advance_lf input start (bytes.read_u64_le 0 input)
-  if end < start or end > input.length:
-    return @panic "invalid head offset"
-  let out = header left 0 0 0
-  return bytes.extend_view (&input[start..end]) out
+  let (lines, left) = advance_lf (&input[start..]) (bytes.read_u64_le 0 input)
+  return bytes.extend_view lines (header left 0 0 0)
 
 // Visit blocks backwards. A final LF terminates the last line, so skip
 // it once. Return the offset for the host to resume forward reading.
@@ -262,14 +259,14 @@ io cut (parts: (#[U8], &[U8])): #[U8] =>
     out := self.push 10u8
   return bytes.write_u64_le 16 pos out
 
-// Advance past `need` newline bytes starting at `at`, returning the byte
-// offset just after the last skipped LF and any remaining count.
-func advance_lf (input: &[U8]) -> (at: U32) -> (need: U64): (U32, U64) =>
+// Borrow the prefix ending just after the requested LF, or the whole
+// block and the remaining line count if more input is needed.
+func advance_lf (input: &[U8]) -> (need: U64): (&[U8], U64) =>
   let n = input.length
-  let pos = at
+  let pos = 0u32
   let left = need
   if left == 0:
-    return (pos, 0u64)
+    return (&input[..0], 0u64)
   let lf = simd.u8_splat 10u8
   for ever:
     if n - pos < 64 or left < 64:
@@ -288,22 +285,17 @@ func advance_lf (input: &[U8]) -> (at: U32) -> (need: U64): (U32, U64) =>
       break
     let mask = simd.u8_bitmask (simd.u8_eq (simd.load_u8x16 pos input) lf)
     let c = mask.count_ones.to_u64
-    if c < left:
-      left := self - c
-      pos := self + 16
-      continue
-    for ever:
-      if left <= 1:
-        break
-      mask := self & (self - 1)
-      left := self - 1
-    return (pos + bytes.first_mask_bit mask + 1, 0u64)
-  for i in pos..n:
+    if c >= left:
+      break
+    left := self - c
+    pos := self + 16
+  // Only the final vector (or a shorter tail) needs a byte position.
+  for i in pos..input.length:
     if input[i] == 10:
       left := self - 1
       if left == 0:
-        return (i + 1, 0u64)
-  return (n, left)
+        return (&input[..(i + 1)], 0u64)
+  return (input, left)
 
 // Print a contiguous line range by returning [skip, take, start_off, end_off]
 // over the borrowed input block. take = UINT64_MAX prints through EOF.
@@ -315,10 +307,12 @@ io sed (parts: (#[U8], &[U8])): #[U8] =>
   let take = bytes.read_u64_le 8 hdr
   if take == 0 or input.length == 0:
     return header skip take 0 0
-  let (begin, rem_skip) = advance_lf input 0u32 skip
+  let (skipped, rem_skip) = advance_lf input skip
+  let begin = skipped.length
   if rem_skip > 0 or begin >= input.length:
     return header rem_skip take 0 0
   if take == 0xffffffffffffffffu64:
     return header 0 take begin.to_u64 input.length.to_u64
-  let (end, rem_take) = advance_lf input begin take
+  let (lines, rem_take) = advance_lf (&input[begin..]) take
+  let end = begin + lines.length
   return header 0 rem_take begin.to_u64 end.to_u64

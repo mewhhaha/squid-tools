@@ -62,8 +62,15 @@ with tempfile.TemporaryDirectory() as tmp:
     # Exercise full SIMD counters, parallel large-file paths, and an unfinished range across 128 KiB.
     path.write_bytes(b"\n" * 131073)
     compare(["wc", "-l", str(path)], b"")
-    for lines in (63, 64, 65, 131071, 131072, 131073):
+    for lines in (15, 16, 17, 63, 64, 65, 131071, 131072, 131073):
         compare(["head", "-n", str(lines), str(path)], b"")
+    # Stop on either side of a SIMD boundary, then start a second scan
+    # at a nonzero offset. The last line has no terminator.
+    for boundary in (15, 16, 17, 63, 64, 65):
+        data = b"x" * (boundary - 1) + b"\n" + b"y\n" * 17 + b"last"
+        compare(["head", "-n1"], data)
+        compare(["sed", "-n", "2,9p"], data)
+        compare(["sed", "-n", "18,19p"], data)
     path.write_bytes(b"x" * 131079 + b"\nlast")
     compare(["cut", "-b1-131075", str(path)], b"")
     compare(["tail", "-n2", str(path)], b"")
