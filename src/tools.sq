@@ -78,16 +78,11 @@ io wc (input: #[U8]): #[U8] =>
   return header lines words (size + (input.length - start).to_u64) inside
 
 io head (input: #[U8]): #[U8] =>
-  let left = bytes.read_u64_le 0 input
-  let end = start
-  for i in start..input.length:
-    if left == 0:
-      break
-    if input[i] == 10:
-      left := self - 1
-    end := i + 1
-  if end < start or end > input.length:
+  if input.length < start:
     return @panic "invalid head block"
+  let (end, left) = advance_lf input start (bytes.read_u64_le 0 input)
+  if end < start or end > input.length:
+    return @panic "invalid head offset"
   let out = header left 0 0 0
   return bytes.extend_view (&input[start..end]) out
 
