@@ -66,6 +66,13 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_bytes(block)
     for pattern in ("aba", "aba|ba", "abz|aba|ba", "aba|aba|ba|a", "y" * 255 + "|a"):
         check(["-n", pattern, str(path)])
+    # Matching ends can hide a mismatch inside the final word or vector.
+    # A later candidate in the same block must still be examined.
+    for width in (2, 3, 5, 6, 7, 9, 10, 17, 18, 19, 33, 34, 35, 255):
+        word = b"a" + b"x" * (width - 2) + b"b"
+        miss = word[:-2] + b"yb"
+        data = (miss + b"." * 48 + b"\n" + miss + word + b"\n") * 1024
+        check(["-Fn", word.decode()], data, 0)
     # The reverse LF search must select the closest of several newlines.
     # Overlapping literals and repeated hits still produce a single row.
     for offset in (0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65):

@@ -4,17 +4,6 @@
 import * as bytes from "std/bytes"
 import * as simd from "std/simd"
 
-@[inline]
-func matches_mid (input: &[U8]) -> (pos: U32) -> (word: &[U8]): Bool =>
-  if word.length <= 2:
-    return true
-  if pos > input.length or word.length > input.length - pos:
-    return false
-  for i in 1..(word.length - 1):
-    if input[pos + i] != word[i]:
-      return false
-  return true
-
 // Check both ends of 32 possible starts per iteration. Only compare the
 // interior for surviving positions. Never load beyond the borrowed view.
 // The scanner bounds blocks to i32::MAX, leaving room for at + 32.
@@ -26,16 +15,18 @@ func find (input: &[U8]) -> (from: U32) -> (word: &[U8]) -> (first, last): U32 =
   while at + 32 <= limit:
     let a0 = simd.u8_eq (simd.load_u8x16 at input) first
     let b0 = simd.u8_eq (simd.load_u8x16 (at + offset) input) last
-    let m0 = simd.u8_bitmask (simd.u8_and a0 b0)
+    let m0 = simd.u8_and a0 b0
     let a1 = simd.u8_eq (simd.load_u8x16 (at + 16) input) first
     let b1 = simd.u8_eq (simd.load_u8x16 (at + offset + 16) input) last
-    let m1 = simd.u8_bitmask (simd.u8_and a1 b1)
-    let mask = m0 | (m1 << 16)
-    while mask != 0:
-      let pos = at + bytes.first_mask_bit mask
-      if matches_mid input pos word:
-        return pos
-      mask := self & (self - 1)
+    let m1 = simd.u8_and a1 b1
+    // Only extract the two position masks if either half has a candidate.
+    if simd.u8_bitmask (simd.u8_or m0 m1) != 0:
+      let mask = simd.u8_bitmask m0 | (simd.u8_bitmask m1 << 16)
+      while mask != 0:
+        let pos = at + bytes.first_mask_bit mask
+        if word.length <= 2 or bytes.equal_spans input (pos + 1) word 1 (word.length - 2):
+          return pos
+        mask := self & (self - 1)
     at := self + 32
   return Maybe.unwrap_or input.length (bytes.index_of_view word at input)
 
