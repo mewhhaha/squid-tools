@@ -2,7 +2,6 @@
 // one-byte length followed by its bytes. Return the starting offsets of
 // matching lines grouped by literal. The host merges overlapping hits.
 import * as bytes from "std/bytes"
-import * as iter from "std/iter"
 import * as simd from "std/simd"
 
 @[inline]
@@ -59,7 +58,7 @@ func scan (input: &[U8]) -> (word: &[U8]): [U32] => produce:
 
 io search (parts: (#[U8], &[U8])): #[U32] =>
   let (words, input) = parts
-  return produce iter.collect_array:
+  return produce collect:
     let i = 0u32
     while i < words.length:
       let n = words[i].to_u32
