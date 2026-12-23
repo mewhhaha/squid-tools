@@ -22,11 +22,10 @@ func find (input: &[U8]) -> (from: U32) -> (word: &[U8]) -> (first, last): U32 =
     // Only extract the two position masks if either half has a candidate.
     if simd.u8_bitmask (simd.u8_or m0 m1) != 0:
       let mask = simd.u8_bitmask m0 | (simd.u8_bitmask m1 << 16)
-      while mask != 0:
-        let pos = at + bytes.first_mask_bit mask
+      for bit in mask.ones:
+        let pos = at + bit
         if word.length <= 2 or bytes.equal_spans input (pos + 1) word 1 (word.length - 2):
           return pos
-        mask := self & (self - 1)
     at := self + 32
   return Maybe.unwrap_or input.length (bytes.index_of_view word at input)
 
