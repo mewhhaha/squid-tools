@@ -59,7 +59,7 @@ The [compatibility suite](tests/compat.py) checks stdout, stderr and status agai
 
 ### Build requirements
 
-Use GNU Make 4.3+, Clang, Rust with Cargo (edition 2024) and [Squid 0.20.3](https://github.com/mewhhaha/squid-lang/tree/e1ed06a1) with a `wtime-aot` supporting `--backend c --cdylib`. The scanner uses `produce collect` to infer its destination from the return type. Use the standard library that comes with the compiler.
+Use GNU Make 4.3+, Clang, Rust with Cargo (edition 2024) and [Squid 0.21.0](https://github.com/mewhhaha/squid-lang/releases/tag/v0.21.0) with a `wtime-aot` supporting `--backend c --cdylib`. The scanner uses `produce collect` to infer its destination from the return type. Use the standard library that comes with the compiler.
 
 To build against a sibling Squid checkout, run
 
