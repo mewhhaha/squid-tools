@@ -73,6 +73,12 @@ with tempfile.TemporaryDirectory() as tmp:
         miss = word[:-2] + b"yb"
         data = (miss + b"." * 48 + b"\n" + miss + word + b"\n") * 1024
         check(["-Fn", word.decode()], data, 0)
+    # Put the last byte of a hit at EOF. The shifted view has exactly
+    # one byte per legal start, including the final lane of a full block.
+    for width in (1, 2, 17, 33, 255):
+        word = b"a" * width
+        for starts in (31, 32, 33, 63, 64, 65):
+            check(["-Fn", word.decode()], b"." * (starts - 1) + word, 0)
     # The reverse LF search must select the closest of several newlines.
     # Overlapping literals and repeated hits still produce a single row.
     for offset in (0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65):

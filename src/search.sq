@@ -8,19 +8,17 @@ import * as simd from "std/simd"
 // interior for surviving positions. Never load beyond the borrowed view.
 // The scanner bounds blocks to i32::MAX, leaving room for at + 32.
 @[inline]
-func find (input: &[U8]) -> (from: U32) -> (word: &[U8]) -> (first, last): U32 =>
-  let offset = word.length - 1
-  let limit = input.length - offset
+func find (input: &[U8]) -> (from: U32) -> (word: &[U8]) -> (first, last, shifted): U32 =>
   let at = from
-  while at + 32 <= limit:
+  while at + 32 <= shifted.length:
     let a0 = simd.u8_eq (simd.load_u8x16 at input) first
-    let b0 = simd.u8_eq (simd.load_u8x16 (at + offset) input) last
+    let b0 = simd.u8_eq (simd.load_u8x16 at shifted) last
     let m0 = simd.u8_and a0 b0
     let a1 = simd.u8_eq (simd.load_u8x16 (at + 16) input) first
-    let b1 = simd.u8_eq (simd.load_u8x16 (at + offset + 16) input) last
+    let b1 = simd.u8_eq (simd.load_u8x16 (at + 16) shifted) last
     let m1 = simd.u8_and a1 b1
     // Only extract the two position masks if either half has a candidate.
-    if simd.u8_bitmask (simd.u8_or m0 m1) != 0:
+    if simd.u8_any_true (simd.u8_or m0 m1):
       let mask = simd.u8_bitmask m0 | (simd.u8_bitmask m1 << 16)
       for bit in mask.ones:
         let pos = at + bit
@@ -32,7 +30,9 @@ func find (input: &[U8]) -> (from: U32) -> (word: &[U8]) -> (first, last): U32 =
 func scan (input: &[U8]) -> (word: &[U8]): [U32] => produce:
   if word.is_empty or word.length > input.length:
     return ()
-  let ends = (simd.u8_splat word[0], simd.u8_splat word[word.length - 1])
+  let offset = word.length - 1
+  // At each start, the suffix supplies the byte at the far end of the word.
+  let ends = (simd.u8_splat word[0], simd.u8_splat word[offset], &input[offset..])
   let at = 0u32
   while at < input.length:
     let hit = find input at word ends
